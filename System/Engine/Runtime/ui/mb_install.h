@@ -16,8 +16,11 @@ extern const char *const kTitleId;              // "01001F5010DFA000"
 
 struct Target {                                 // the game this recomp was built from
     std::string build_id;                       // main NSO build id (hex), from the recompiled module table
-    std::string version;                        // "1.0.0": config value (the dump has no control.nacp), see MODS.md
+    std::string version;                        // "1.0.0" / "1.1.1": from the build id; a setting for another build
 };
+
+// The game version of a main NSO build id LodeStar supports ("1.0.0", "1.1.1"), "" for another build.
+std::string game_version_of_build(const std::string &build_id);
 
 // Version compatibility (spec section 6).  Sources, in this order: (1) the source's game-version field,
 // (2) build ids in .pchtxt / .ips names / cheat file names, (3) version keywords in names / descriptions,

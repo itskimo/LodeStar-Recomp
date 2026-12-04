@@ -290,7 +290,8 @@ BrowserPaths make_paths()
     if (mock && *mock) p.mock_dir = mock;
     SwModuleInfo mi;
     if (sw_mods_host_module(0, &mi) && mi.module_id) p.target.build_id = mi.module_id;   // from the recompiled NSO
-    p.target.version = "1.0.0";                      // a setting (Config/modbrowser.json "target_version")
+    p.target.version = game_version_of_build(p.target.build_id);   // another build: the setting (modbrowser.json)
+    if (p.target.version.empty()) p.target.version = "1.0.0";
     return p;
 }
 

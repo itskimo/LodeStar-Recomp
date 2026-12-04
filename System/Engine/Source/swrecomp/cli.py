@@ -86,6 +86,63 @@ def _work_dir() -> Path:
     return WORK
 
 
+def _setjmp_resume_seeds(modules) -> dict[str, list[int]]:
+    """The instruction after every ``bl setjmp`` / ``bl _setjmp`` (Lua's; direct, or through a PLT stub whose GOT slot is relocated
+    against setjmp), per module.  A guest longjmp resumes there (runtime sj_scan, sw_runtime.c), so it must be
+    a recompiled entry from the first build on: otherwise the first Lua error stops the game and the runtime
+    can only record the address for the next recompile.  Found by symbol name, so it holds for any game version."""
+    import re
+    import struct
+    from .formats.nso import SEG_TEXT
+    defined = {}
+    for mod in modules:
+        for sym in mod.nso.exports:
+            if sym.name in ("setjmp", "_setjmp") and sym.value:
+                defined.setdefault(mod.name, set()).add(sym.value)
+    out: dict[str, list[int]] = {}
+    for mod in modules:
+        nso = mod.nso
+        text = nso.text
+        base = nso.segments[SEG_TEXT].mem_offset
+        syms = nso.symbols()
+        setjmp_slots = {off for off, r_type, _add, si in nso.parse_dynamic().relocations
+                        if r_type in (1025, 1026) and si < len(syms) and syms[si].name in ("setjmp", "_setjmp")}
+        targets = set()
+        if mod.name in defined:
+            targets |= defined[mod.name]
+        # PLT stubs: adrp x16, page; ldr x17, [x16, #o]; add x16, x16, #o; br x17
+        for m in re.finditer(re.escape(struct.pack("<I", 0xD61F0220)), text):
+            k = m.start() - 12
+            if k < 0 or k % 4:
+                continue
+            w0, w1 = struct.unpack_from("<2I", text, k)
+            if (w0 & 0x9F00001F) != 0x90000010 or (w1 & 0xFFC003FF) != 0xF9400211:
+                continue
+            pc = base + k
+            imm = (((w0 >> 5) & 0x7FFFF) << 2) | ((w0 >> 29) & 3)
+            if imm & (1 << 20):
+                imm -= 1 << 21
+            got = (pc & ~0xFFF) + (imm << 12) + ((w1 >> 10) & 0xFFF) * 8
+            if got in setjmp_slots:
+                targets.add(pc)
+        if not targets:
+            continue
+        seeds = []
+        words = memoryview(text)[:len(text) // 4 * 4].cast("I")
+        for k, w in enumerate(words):
+            if (w >> 26) != 0x25:                                   # bl
+                continue
+            off = w & 0x3FFFFFF
+            if off & (1 << 25):
+                off -= 1 << 26
+            pc = base + k * 4
+            if pc + off * 4 in targets:
+                seeds.append(pc + 4)
+        if seeds:
+            out[mod.name] = seeds
+    return out
+
+
 def _read_seed_file(path: Path) -> tuple[dict[str, list[int]], list[int]]:
     """Read addresses recorded by the runtime when a computed branch missed.
 
@@ -241,11 +298,15 @@ def cmd_recompile(args) -> int:
                 # the program, even when sdk's own cap is already full.
                 referenced[target[0]].append(target[1])
 
+    sj_seeds = _setjmp_resume_seeds(modules)
+    if sj_seeds:
+        print("setjmp resume points: %s" % ", ".join("%s %d" % kv for kv in ((k, len(v)) for k, v in sj_seeds.items())))
+
     import time as _time
     t_start = _time.perf_counter()
     for mod in modules:
         t_mod = _time.perf_counter()
-        extra_seeds = shared_seeds + recorded.get(mod.name, [])
+        extra_seeds = shared_seeds + recorded.get(mod.name, []) + sj_seeds.get(mod.name, [])
         result = analyze_module(mod.nso, mod.name, max_functions=args.max_functions,
                                 scan_all=not args.no_scan,
                                 extra_seeds=extra_seeds + referenced[mod.name],

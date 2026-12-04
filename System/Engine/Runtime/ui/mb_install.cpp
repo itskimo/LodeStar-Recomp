@@ -39,6 +39,15 @@ std::string normalize_game_version(const std::string &in)
 // game version)
 static const char *kGameVersions[] = {"1.0.0", "1.0.1", "1.0.2", "1.1.0", "1.1.1"};
 
+std::string game_version_of_build(const std::string &build_id)
+{
+    std::string id;
+    for (char ch : build_id.substr(0, 16)) id += (char)tolower((unsigned char)ch);
+    if (id == "7fcad279539de183") return "1.0.0";
+    if (id == "aee8f150dda1b5a8") return "1.1.1";
+    return "";
+}
+
 static bool known_game_version(const std::string &v)
 {
     for (const char *k : kGameVersions) if (v == k) return true;

@@ -21,6 +21,58 @@ u64 sw_tick_now(void);
 extern const SwFuncEntry sw_functions[];
 extern const u32 sw_function_count;
 extern const SwModuleDesc sw_modules[];
+/* The game's modules end below this in every version (1.0.0: 0x61d0000, 1.1.1: 0x6220000, where main is bigger);
+ * unmapped space up to it is skipped by the scans that use it. */
+#define GAME_IMAGE_END 0x8000000ull
+u64 sw_sdk_addr(u64 addr100);   /* sw_runtime.c: a 1.0.0 sdk address where the sdk really is */
+
+/* ---- Game versions: 1.0.0 (build 7FCAD279) and 1.1.1 (build AEE8F150) ------------------------------------------
+ * Every main address below is written as in 1.0.0.  M(addr) is the same place in the running build: itself on
+ * 1.0.0, from kMain111 on 1.1.1.  kMain111 was made by Engine/Tools/map_versions.py: code found by its instructions
+ * (with what moves when code moves masked out, unique in both builds), data by the code that builds the address,
+ * checked against the five 1.1.1 places in NXAevora's notes; each mapped function was then compared in full - the
+ * same instructions and object field offsets in both builds, only moved globals and constants differ.
+ * An address that is not in the table (or another build) gives 0: no function starts there, so its hook stays off. */
+static const u64 kMain111[][2] = {
+    {0x104fc0ull, 0x104fc0ull}, {0x159dd0ull, 0x159dd0ull}, {0x15a320ull, 0x15a320ull},
+    {0x15abc0ull, 0x15abc0ull}, {0x228560ull, 0x228560ull}, {0x228620ull, 0x228620ull},
+    {0x2286f0ull, 0x2286f0ull}, {0x2837d0ull, 0x2837d0ull}, {0xad7facull, 0xadbeacull},
+    {0xd1cd00ull, 0xd21490ull}, {0xd746a4ull, 0xd78e34ull}, {0xd747c0ull, 0xd78f50ull},
+    {0xd748ccull, 0xd7905cull}, {0xd749d4ull, 0xd79164ull}, {0xd74ae8ull, 0xd79278ull},
+    {0xd74bfcull, 0xd7938cull}, {0xd74d14ull, 0xd794a4ull}, {0xd74e28ull, 0xd795b8ull},
+    {0xd74f38ull, 0xd796c8ull}, {0xe82c04ull, 0xe8cd04ull}, {0x164d4b0ull, 0x16693c0ull},
+    {0x164d9c0ull, 0x16698d0ull}, {0x1a0444cull, 0x1a358d4ull}, {0x1a047e8ull, 0x1a35c70ull},
+    {0x1a05724ull, 0x1a36bacull}, {0x1a0ae3cull, 0x1a3c2c4ull}, {0x1a0bde8ull, 0x1a3d270ull},
+    {0x1b4014cull, 0x1b7191cull}, {0x1b99550ull, 0x1bcd904ull}, {0x1b995f0ull, 0x1bcd9a4ull},
+    {0x1b997fcull, 0x1bcdbb0ull}, {0x1d05d48ull, 0x1d3a0c8ull}, {0x1d21c88ull, 0x1d56008ull},
+    {0x1d4c368ull, 0x1d806e8ull}, {0x1e4bb94ull, 0x1e83034ull}, {0x252b41cull, 0x256746cull},
+    {0x2531bb4ull, 0x256dc04ull}, {0x27f2350ull, 0x282f150ull}, {0x283f0e4ull, 0x287bef4ull},
+    {0x2846238ull, 0x2883048ull}, {0x2868434ull, 0x28a5244ull}, {0x2aadd98ull, 0x2aeaba8ull},
+    {0x2ab06d4ull, 0x2aed4e4ull}, {0x2abe1d0ull, 0x2afafe0ull}, {0x2ad5170ull, 0x2b11f80ull},
+    {0x2bb57a4ull, 0x2bf25b4ull}, {0x3a3b5c0ull, 0x3a7caf0ull}, {0x3a3d3a0ull, 0x3a7e8d0ull},
+    {0x43357a0ull, 0x4379680ull}, {0x43aa1d8ull, 0x43ef568ull},
+};
+static int g_build = -1;                       /* 0 unknown, 100 = 1.0.0, 111 = 1.1.1 */
+static int game_build(void)
+{
+    if (g_build < 0) {
+        const char *id = sw_modules[0].module_id;
+        g_build = !strncmp(id, "7fcad279539de183", 16) ? 100 : !strncmp(id, "aee8f150dda1b5a8", 16) ? 111 : 0;
+        fprintf(stderr, "[hooks] game %s\n", g_build == 100 ? "1.0.0" : g_build == 111 ? "1.1.1" : "build unknown: fixes off");
+    }
+    return g_build;
+}
+static u64 M(u64 a100)
+{
+    switch (game_build()) {
+    case 100: return a100;
+    case 111:
+        for (size_t i = 0; i < sizeof kMain111 / sizeof kMain111[0]; i++)
+            if (kMain111[i][0] == a100) return kMain111[i][1];
+        return 0;
+    default: return 0;
+    }
+}
 
 #define MAX_HOOKS 16
 typedef struct {
@@ -131,7 +183,7 @@ static void rres_wrap(SwCpu *c)
     fprintf(stderr, "[res] render size table w %u/%u h %u/%u\n", tab[0], tab[1], tab[2], tab[3]);
     if (g_rres_w) tab[0] = tab[1] = g_rres_w, tab[2] = tab[3] = g_rres_h;
     g_rres_orig(c);
-    u64 g = *(u64 *)(uintptr_t)0x43aa1d8ull;
+    u64 g = *(u64 *)(uintptr_t)M(0x43aa1d8ull);
     if (g) fprintf(stderr, "[res] render size now %ux%u\n", *(u32 *)(uintptr_t)(g + 0x128), *(u32 *)(uintptr_t)(g + 0x12c));
 }
 static void rres_init(void)
@@ -141,7 +193,7 @@ static void rres_init(void)
     if (!e || !*e) { if (!getenv("SW_RT_TRACE")) return; }
     else if (sscanf(e, "%ux%u", &w, &h) == 2 && w >= 640 && h >= 360 && w <= 7680 && h <= 4320) g_rres_w = w & ~1u, g_rres_h = h & ~1u;
     if (!build_ok()) return;
-    if (install(0x2aadd98ull, rres_wrap, &g_rres_orig))
+    if (install(M(0x2aadd98ull), rres_wrap, &g_rres_orig))
         fprintf(stderr, "[res] render size hook (%ux%u)\n", g_rres_w, g_rres_h);
 }
 
@@ -153,8 +205,8 @@ void sw_hooks_init(void)
     { extern void sw_newfn_init(void); sw_newfn_init(); }   /* SW_NEWFN=1 (sw_runtime.c) */
     fps_hooks_init();
     lua_probe_init();
-    { const char *p = getenv("SW_DT_PROBE"); if (p && *p == '1' && install(0x2868434ull, dtp_wrap, &g_dtp_orig)) fprintf(stderr, "[dtp] probing\n"); }
-    { const char *p = getenv("SW_DT_PROBE"); if (p && *p == '1' && install(0x283f0e4ull, dts_wrap, &g_dts_orig)) fprintf(stderr, "[dtp] probing setter\n"); }
+    { const char *p = getenv("SW_DT_PROBE"); if (p && *p == '1' && install(M(0x2868434ull), dtp_wrap, &g_dtp_orig)) fprintf(stderr, "[dtp] probing\n"); }
+    { const char *p = getenv("SW_DT_PROBE"); if (p && *p == '1' && install(M(0x283f0e4ull), dts_wrap, &g_dts_orig)) fprintf(stderr, "[dtp] probing setter\n"); }
     const char *e = getenv("SW_HOOK_LOG");
     while (e && *e && g_nhooks < MAX_HOOKS) {
         char *end;
@@ -187,8 +239,8 @@ void sw_hooks_init(void)
  * (paused timers) and other indexes are left alone.  30 fps / off: untouched.
  * SW_FPS=60 at start; sw_fps_set() from the in-game menu.  SW_FPS_STEP=fixed: always
  * 1/60 s at 60 fps (no measuring). */
-#define STEP_FN      0x2846238ull   /* timer vfn 1: set(slot, table index) */
-#define STEP_SETTER  0x283f0e4ull   /* timer vfn 2: set(slot, ns) */
+#define STEP_FN M(0x2846238ull)   /* timer vfn 1: set(slot, table index) */
+#define STEP_SETTER M(0x283f0e4ull)   /* timer vfn 2: set(slot, ns) */
 #define STEP_NS_60   16666667ll
 #define STEP_NS_30   33333334ll
 static volatile int g_fps_target = -1;      /* -1: read SW_FPS once */
@@ -199,7 +251,7 @@ static int g_build_ok = -1;
 static int build_ok(void)
 {
     if (g_build_ok < 0) {
-        g_build_ok = strcmp(sw_modules[0].module_id, "7fcad279539de183b25c11834fd4a030591cfe25000000000000000000000000") == 0;
+        g_build_ok = game_build() != 0;   /* 1.0.0 or 1.1.1: M() knows its addresses */
         if (!g_build_ok) fprintf(stderr, "[fps] unknown game build: frame rate option off\n");
     }
     return g_build_ok;
@@ -377,8 +429,8 @@ static void arglog_init(void)
  * return address 0x2abe1d0).  At 60/90/120 fps that made water move 2-4x too fast.  The setter is wrapped and, for
  * that call site only, the 1/30 s just added becomes the real frame step (g_step_ns, as for the world step).
  * 30 fps / off: untouched.  SW_WATER_STEP=0 turns it off.  Build 7FCAD279 only (build_ok). */
-#define WATER_SETTER 0x2ab06d4ull
-#define WATER_SITE   0x2abe1d0ull
+#define WATER_SETTER M(0x2ab06d4ull)
+#define WATER_SITE M(0x2abe1d0ull)
 static void (*g_water_orig)(SwCpu *c);
 static void water_wrap(SwCpu *c)
 {
@@ -406,14 +458,14 @@ static double frame_scale(void)
  * parameter looked up by name hash: a fixed angle per frame, no frame time.  Measured: 1.96 rad/s at 30 fps,
  * 4.1 rad/s at ~60.  Two other camera modes use P the same way (sites 0x1a0444c, 0x1a047e8: [..] += P * ... per
  * frame).  The hook scales P by frame_scale() for those three call sites only.  SW_CAM_STEP=0 turns it off. */
-#define CAM_SPEED_FN 0x1a0ae3cull
+#define CAM_SPEED_FN M(0x1a0ae3cull)
 static void (*g_camspd_orig)(SwCpu *c);
 volatile long long sw_field_since;   /* QPC time of the first field-camera frame (benchmark routes start from it) */
 static void camspd_wrap(SwCpu *c)
 {
     u64 lr = c->x[30];
     g_camspd_orig(c);
-    if ((lr == 0x1a0bde8ull || lr == 0x1a0444cull || lr == 0x1a047e8ull) && g_fps_target >= 60)
+    if ((lr == M(0x1a0bde8ull) || lr == M(0x1a0444cull) || lr == M(0x1a047e8ull)) && g_fps_target >= 60)
         c->v[0].f[0] = (float)(c->v[0].f[0] * frame_scale());
 }
 
@@ -422,7 +474,7 @@ static void camspd_wrap(SwCpu *c)
  * [0x44c] * ramp per frame (wrapped to +-pi).  At 60+ fps both ran 2x as fast.  Wrapped: the changes of the ramp
  * and the yaw made by this call are scaled by frame_scale() (exact once the ramp is at its limit; while it ramps the
  * yaw step uses the unscaled ramp of this frame - a slight difference during the first frames only). */
-#define CAM_AUTO_FN 0x1a05724ull
+#define CAM_AUTO_FN M(0x1a05724ull)
 static void (*g_camauto_orig)(SwCpu *c);
 static void camauto_wrap(SwCpu *c)
 {
@@ -455,10 +507,10 @@ static void camauto_wrap(SwCpu *c)
  * NXAevora docs/arceus-timing.md (ideas only; own code).  Each object gets the time of the rendered frames (k =
  * step * 30 sequence frames per call) instead of one whole frame per call.  SW_FIX_BATTLE / SW_FIX_FADE /
  * SW_FIX_SCROLL=0 turn one off; at 30 fps (or k >= 1) all of them call the game unchanged. */
-#define WBIN_UPDATE  0xad7facull    /* battle .wbin sequence update(seq): +E8 frame f32, +EC end f32, +F0 speed f32 */
-#define FADE_UPDATE  0xd1cd00ull    /* common fade(obj): +500 mode (0 linear), +504 state, +538 frame i32, +53C length,
+#define WBIN_UPDATE M(0xad7facull)    /* battle .wbin sequence update(seq): +E8 frame f32, +EC end f32, +F0 speed f32 */
+#define FADE_UPDATE M(0xd1cd00ull)    /* common fade(obj): +500 mode (0 linear), +504 state, +538 frame i32, +53C length,
                                        +540 color f32x4, +550 delta f32x4 */
-#define LIST_SCROLL  0x27f2350ull   /* UI list scroller(obj): eases and free scrolls counted in calls */
+#define LIST_SCROLL M(0x27f2350ull)   /* UI list scroller(obj): eases and free scrolls counted in calls */
 
 typedef struct { u64 obj; double acc; float last; int used; } FixSlot;
 static volatile long g_fix_lock;
@@ -591,7 +643,7 @@ static void scroll_wrap(SwCpu *c)
  * per rendered frame: above 30 fps the physics world ran fps/30 times fast - characters standing at the edge of an NPC's
  * talk collision were pushed in and out (the A "Talk" prompt flickered after the player moved).  The call gets the byte
  * set and min(1/30, elapsed) (NXAevora's FMINNM).  SW_FIX_PHYSICS=0 turns it off. */
-#define PHYS_STEP 0x2bb57a4ull
+#define PHYS_STEP M(0x2bb57a4ull)
 static void (*g_phys_orig)(SwCpu *c);
 static void phys_wrap(SwCpu *c)
 {
@@ -614,7 +666,7 @@ static void phys_wrap(SwCpu *c)
  * on real time, each call still applied drag (+5A0), lift (+5A4) and the flight clock (+618 elapsed, +61C planned) as
  * for 1/30 s, so balls flew in slow motion.  While in flight (+5F8 == 1) a call sees them scaled to its share r of
  * 1/30 s (drag as 1-(1-d)^r), and the authored values are put back after it.  Only with the physics fix. */
-#define BALL_FLIGHT 0x1b4014cull
+#define BALL_FLIGHT M(0x1b4014cull)
 static void (*g_ball_orig)(SwCpu *c);
 static void ball_wrap(SwCpu *c)
 {
@@ -647,7 +699,7 @@ static void ball_wrap(SwCpu *c)
 static const float kDDFactor[5] = {1.0f, 2.0f, 3.0f, 5.0f, 10.0f};
 static float dd_factor(void) { extern int sw_drawdist_get(void); return kDDFactor[sw_drawdist_get()]; }
 
-#define CFG_GETI 0xd747c0ull                /* int getter: x0 = config object, x1 -> {setting hash, ...}; w0 */
+#define CFG_GETI M(0xd747c0ull)                /* int getter: x0 = config object, x1 -> {setting hash, ...}; w0 */
 #define KEY_AREA00_NPC_POKE 0xb44dd4cfc8371ff1ull
 #define KEY_AREA00_NPC      0xb8a9a4a4b807b964ull
 static void (*g_cfggeti_orig)(SwCpu *c);
@@ -662,7 +714,7 @@ static void cfggeti_wrap(SwCpu *c)
     }
 }
 
-#define TREE_SETUP 0x252b41cull
+#define TREE_SETUP M(0x252b41cull)
 static void (*g_tree_orig)(SwCpu *c);
 static volatile u64 g_tree_obj[8];
 static float g_tree_base[8][5];             /* each system's own values: visible range, fade far range, detail fade */
@@ -710,7 +762,7 @@ static void tree_wrap(SwCpu *c)
  * found 2026-11-24 from its error strings; x0 comp, x1 comp size, x2 raw, x3 raw size; returns the raw size) is written
  * to <folder>/<FNV-1a 64 of the compressed bytes>_<raw size>.bin, once per name.  The gfpak tool computes the same hash
  * over an archive entry's compressed bytes, so a dump maps back to its file in the archive. */
-#define OODLE_DECOMP 0x104fc0ull
+#define OODLE_DECOMP M(0x104fc0ull)
 static void (*g_oodle_orig)(SwCpu *c);
 static void oodle_wrap(SwCpu *c)
 {
@@ -773,7 +825,7 @@ static void oodle_wrap(SwCpu *c)
     fclose(f);
 }
 
-#define VFX_CALC 0x2837d0ull
+#define VFX_CALC M(0x2837d0ull)
 static void (*g_vfx_orig)(SwCpu *c);
 static void vfx_wrap(SwCpu *c)
 {
@@ -924,10 +976,10 @@ static u64 cfg_fnv(const char *n)
  * everything at the top LOD. */
 static const float kDetailFactor[5] = {1.0f, 2.0f, 3.0f, 5.0f, 10.0f};
 static float detail_factor(void) { extern int sw_detail_get(void); return kDetailFactor[sw_detail_get()]; }
-#define LOD_PICK 0x1b99550ull
-#define LOD_CAMERA 0x2ad5170ull
-#define LOD_CAMERA_LR 0x1b997fcull
-#define LOD_TABLE 0x3a3b5c0ull
+#define LOD_PICK M(0x1b99550ull)
+#define LOD_CAMERA M(0x2ad5170ull)
+#define LOD_CAMERA_LR M(0x1b997fcull)
+#define LOD_TABLE M(0x3a3b5c0ull)
 static void (*g_lodp_orig)(SwCpu *c), (*g_lodcam_orig)(SwCpu *c);
 static __declspec(thread) u64 t_lod_cam;   /* the camera of this thread's current pick */
 static volatile u64 g_last_cam;            /* the last camera any pick used (Debug tab: camera position) */
@@ -948,8 +1000,8 @@ static void lodcam_wrap(SwCpu *c)
 {
     u64 lr = c->x[30];
     g_lodcam_orig(c);
-    if (lr == LOD_CAMERA_LR || lr == 0x1b995f0ull) t_lod_cam = c->x[0], g_last_cam = c->x[0];   /* mode 1 / mode 2 call sites */
-    if (g_fov_scale != 1.0f && (lr == LOD_CAMERA_LR || lr == 0x1b995f0ull) && c->x[0]) {
+    if (lr == LOD_CAMERA_LR || lr == M(0x1b995f0ull)) t_lod_cam = c->x[0], g_last_cam = c->x[0];   /* mode 1 / mode 2 call sites */
+    if (g_fov_scale != 1.0f && (lr == LOD_CAMERA_LR || lr == M(0x1b995f0ull)) && c->x[0]) {
         /* Field of view: the field camera (main+0x2AD5170's result) keeps its vertical angle in radians at +0x1C (near
          * +0x14, far +0x18, aspect +0x20, position +0x40, projection +0x9C; dump 2026-11-25).  The game sets it as the
          * camera moves (zoom, aim); a value other than the one written here is the game's, and is scaled again. */
@@ -1173,7 +1225,7 @@ static float npc_keep(void) { extern int sw_npcdist_get(void); return kNpcKeep[s
  * the mod changes is the event radius: AppCommand.CullingDisable (main+0xE82C04: s0 x, s1 z, s2 radius) is called by
  * every event script with event_cfg_culling npc_distance (20 m): outside it people and Pokemon are culled during the
  * event.  The level raises that radius to its distance (Max 999 m, the mod's value). */
-#define CULL_DISABLE 0xe82c04ull
+#define CULL_DISABLE M(0xe82c04ull)
 static void (*g_culldis_orig)(SwCpu *c);
 static void culldis_wrap(SwCpu *c)
 {
@@ -1184,7 +1236,7 @@ static void culldis_wrap(SwCpu *c)
         fprintf(stderr, "[fps] event culling radius %g -> %g m\n", (double)r, (double)c->v[2].f[0]);
     g_culldis_orig(c);
 }
-#define CULL_PASS 0x2531bb4ull
+#define CULL_PASS M(0x2531bb4ull)
 static void (*g_cull_orig)(SwCpu *c);
 static void cull_wrap(SwCpu *c)
 {
@@ -1242,7 +1294,7 @@ static void cull_wrap(SwCpu *c)
 /* SW_NPC_PROBE=1: the area set-up (main+0x1D05D48, x1 -> the area object; Jubilife's sets the people / Pokemon load
  * radius there with main+0x1813AF4: +0x450 r, +0x454 r-10, +0x458 r+20): logs each area object and its three values
  * after the set-up; SW_NPC_PROBE=2 also watches the reads of +0x450 of the first one (who uses the radius). */
-#define AREA_SETUP 0x1d05d48ull
+#define AREA_SETUP M(0x1d05d48ull)
 static void (*g_area_orig)(SwCpu *c);
 static void area_wrap(SwCpu *c)
 {
@@ -1311,7 +1363,7 @@ static void btp_init(void)
  * (restored after, so live): 1, 1.5, 2, 3, 4 (100 to 400 m).  Verified on the user's bridge save: at 1x the guard's
  * camp (torches, guard) is not there from the hill, at 2x / 3x it is.  SW_STREAM_SCALE=<f> overrides (tests). */
 static const float kStreamScale[5] = {1.0f, 1.5f, 2.0f, 3.0f, 4.0f};
-#define STREAM_UPDATE 0x1e4bb94ull
+#define STREAM_UPDATE M(0x1e4bb94ull)
 static void (*g_stream_orig)(SwCpu *c);
 static void stream_wrap(SwCpu *c)
 {
@@ -1339,7 +1391,7 @@ static void stream_wrap(SwCpu *c)
 
 /* SW_STREAM_AHEAD=<m> (test): field_common_config kDistanceOfCameraToStreamLoadPoint (7 m: how far ahead of the
  * camera the world streaming is centred; read by main+0x198E50C with the float getter main+0xD748CC) set to m. */
-#define CFG_GETF 0xd748ccull
+#define CFG_GETF M(0xd748ccull)
 #define KEY_STREAM_POINT 0x5d45b190e47082b0ull
 static void (*g_cfggetf_orig)(SwCpu *c);
 static void cfggetf_wrap(SwCpu *c)
@@ -1375,9 +1427,10 @@ static void fps_hooks_init(void)
     { const char *e = getenv("SW_GAME_SPEED"); if (e && *e) sw_game_speed_set((float)atof(e)); }   /* test switch */
     { const char *e = getenv("SW_FOV_SCALE"); if (e && *e) sw_fov_scale_set((float)atof(e)); }
     btp_init();
-    if (getenv("SW_CHAR_WATCH")) install(0x1d21c88ull, charc_wrap, &g_charc_orig);
+    if (getenv("SW_CHAR_WATCH")) install(M(0x1d21c88ull), charc_wrap, &g_charc_orig);
     if (getenv("SW_STREAM_AHEAD")) install(CFG_GETF, cfggetf_wrap, &g_cfggetf_orig);
-    if (install(STREAM_UPDATE, stream_wrap, &g_stream_orig))
+    /* a main address of 1.0.0 (build 7FCAD279): another build has another function there */
+    if (build_ok() && install(STREAM_UPDATE, stream_wrap, &g_stream_orig))
         fprintf(stderr, "[fps] world streaming radius hook on 0x%llx\n", (unsigned long long)STREAM_UPDATE);
     if (getenv("SW_NPC_PROBE")) install(AREA_SETUP, area_wrap, &g_area_orig);
     { extern void sw_shadow_init(void); sw_shadow_init(); }   /* sw_romfs.c: SW_SHADOW_SCALE before the renderer starts */
@@ -1432,11 +1485,11 @@ static void fps_hooks_init(void)
     if ((getenv("SW_OODLE_DUMP") || getenv("SW_OODLE_F32")) && install(OODLE_DECOMP, oodle_wrap, &g_oodle_orig))
         fprintf(stderr, "[fps] oodle dump on 0x%llx\n", (unsigned long long)OODLE_DECOMP);
     if (getenv("SW_CFG_PROBE") || getenv("SW_CFG_SET"))
-        for (int i = 0; i < N_CFG_GET; i++) install(kCfgGet[i], g_cfgp_w[i], &g_cfgp_orig[i]);
+        for (int i = 0; i < N_CFG_GET; i++) install(M(kCfgGet[i]), g_cfgp_w[i], &g_cfgp_orig[i]);
     if (getenv("SW_UI_PROBE")) {
         static const u64 ap[3] = {0x228560ull, 0x228620ull, 0x2286f0ull};
         static void (*const w[3])(SwCpu *) = {uiap0, uiap1, uiap2};
-        for (int i = 0; i < 3; i++) install(ap[i], w[i], &g_uiap_orig[i]);
+        for (int i = 0; i < 3; i++) install(M(ap[i]), w[i], &g_uiap_orig[i]);
         fprintf(stderr, "[fps] ui animation probe on\n");
     }
     if (install(STEP_FN, step_wrap, &g_step_orig))
@@ -1454,7 +1507,7 @@ static void fps_hooks_init(void)
  * the message at L->top[-1].  Logged as "[lua] error: ..." (first 200).
  * Lua 5.3 layout: L->top +0x10; TValue {value, int tt}; TString: shrlen u8
  * +0xb, lnglen +0x10, chars +0x18.  SW_LUA_ERRORS=0 turns it off. */
-#define LUA_ERRORMSG 0x159dd0ull
+#define LUA_ERRORMSG M(0x159dd0ull)
 static void (*g_luaerr_orig)(SwCpu *c);
 static void luaerr_wrap(SwCpu *c)
 {
@@ -1488,7 +1541,7 @@ static void luaerr_wrap(SwCpu *c)
  * complete when it returns 1, the first result at the old func slot.  Counted
  * per f: calls and first results nil / false / true / number / other; printed
  * every 20 s (NPC talk / door event debugging: a check that always says no). */
-#define LUA_PRECALL 0x15abc0ull
+#define LUA_PRECALL M(0x15abc0ull)
 static void (*g_precall_orig)(SwCpu *c);
 #define LT_N 4096
 static struct { u64 f; u32 calls, nil, f0, t1, num, other, none; double last; } g_lt[LT_N];
@@ -1693,7 +1746,7 @@ static void precall_wrap(SwCpu *c)
  * const char *name, ...}, result ref in [x8]) for that type: log the component, its
  * vtable and the first 40 entries, and the caller (first 3 hits).  PlayerTalkCandidacy
  * = 0x18255554c7d12183 (main 0x1d34d98). */
-#define GET_COMPONENT 0x1d4c368ull
+#define GET_COMPONENT M(0x1d4c368ull)
 static void (*g_getcomp_orig)(SwCpu *c);
 static u64 g_comp_hash;
 static void getcomp_wrap(SwCpu *c)
@@ -1724,7 +1777,7 @@ static void getcomp_wrap(SwCpu *c)
  * precompiled chunk", "bad binary format"), out-of-memory and errors in __gc / the
  * message handler reach luaD_throw directly.  Logged as [luathrow] (first 300;
  * code 1 = yield is not an error and not logged). */
-#define LUA_THROW 0x15a320ull
+#define LUA_THROW M(0x15a320ull)
 static void (*g_throw_orig)(SwCpu *c);
 static void throw_wrap(SwCpu *c)
 {
@@ -1761,8 +1814,8 @@ static void throw_wrap(SwCpu *c)
  * call (first 400): message, target, every listener and whether it handles the
  * message ("HAS n"); a listener's keys on the first call and whenever its key
  * count changes. */
-#define MSG_SEND_A 0x164d4b0ull
-#define MSG_SEND_B 0x164d9c0ull
+#define MSG_SEND_A M(0x164d4b0ull)
+#define MSG_SEND_B M(0x164d9c0ull)
 static void (*g_msg_orig_a)(SwCpu *c), (*g_msg_orig_b)(SwCpu *c);
 #if defined(_WIN32)
 static int msg_rd(u64 a, u64 *v)  /* fault-free read: ReadProcessMemory, no exception */
@@ -1790,7 +1843,7 @@ static void msg_probe(SwCpu *c, const char *which, int full)
     long k = InterlockedIncrement(&n);
     if (k > 300) return;
     u64 pg = 0, g = 0, x19 = 0, x0 = 0, hub = 0, lb = 0, le = 0;
-    int ok = msg_rd(0x43357a0ull, &pg) && msg_rd(pg, &g) && msg_rd(g + 0x100, &x19) && msg_rd(x19 + 0x100, &x0) &&
+    int ok = msg_rd(M(0x43357a0ull), &pg) && msg_rd(pg, &g) && msg_rd(g + 0x100, &x19) && msg_rd(x19 + 0x100, &x0) &&
              msg_rd(x0 + 0x60, &hub) && msg_rd(hub + 0x58, &lb) && msg_rd(hub + 0x60, &le);
     int nl = ok && le >= lb ? (int)((le - lb) / 8) : -1;
     char line[1600];
@@ -1921,7 +1974,7 @@ static void scan_f32(u64 presents)
     if (on < 0) { const char *e = getenv("SW_SCAN_F32"); on = e != NULL; if (e) { float f = (float)atof(e); memcpy(&bits, &f, 4); } }
     if (!on) return;
     if (stage == 0 && presents >= 1800) {
-        static const u64 R[][2] = {{0x100000ull, 0x6200000ull}, {0x80000000ull, 0xA0000000ull}, {0x1000000000ull, 0x8000000000ull}};
+        static const u64 R[][2] = {{0x100000ull, GAME_IMAGE_END}, {0x80000000ull, 0xA0000000ull}, {0x1000000000ull, 0x8000000000ull}};
         for (int i = 0; i < 3; i++) scan_region(R[i][0], R[i][1], bits, 1);
         fprintf(stderr, "[scan] %zu guest f32 == 0x%08x at present %llu\n", g_nscan, bits, (unsigned long long)presents);
         stage = 1;
@@ -1972,7 +2025,7 @@ void sw_fps_debug_present(void)
         if (st < 0) { const char *e = getenv("SW_FIND_F32"); st = e && sscanf(e, "%lf,%lf,%lf,%lf", &ta, &tb, &lo, &hi) == 4 ? 0 : 3; t0 = GetTickCount64(); }
         double t = (GetTickCount64() - t0) / 1000.0;
         if (st == 0 && t >= ta) {
-            static const u64 R[][2] = {{0x100000ull, 0x6200000ull}, {0x80000000ull, 0xA0000000ull}, {0x1000000000ull, 0x8000000000ull}};
+            static const u64 R[][2] = {{0x100000ull, GAME_IMAGE_END}, {0x80000000ull, 0xA0000000ull}, {0x1000000000ull, 0x8000000000ull}};
             MEMORY_BASIC_INFORMATION mi;
             __try {
                 for (int r = 0; r < 3; r++)
@@ -2085,7 +2138,7 @@ void sw_fps_debug_present(void)
                 tm[st] = t;
                 __try {
                     if (st == 0) {
-                        static const u64 R[][2] = {{0x100000ull, 0x6200000ull}, {0x80000000ull, 0xA0000000ull}, {0x1000000000ull, 0x8000000000ull}};
+                        static const u64 R[][2] = {{0x100000ull, GAME_IMAGE_END}, {0x80000000ull, 0xA0000000ull}, {0x1000000000ull, 0x8000000000ull}};
                         MEMORY_BASIC_INFORMATION mi; size_t cap = 0, bytes = 0;
                         for (int r = 0; r < 3; r++)
                             for (u64 a = R[r][0]; a < R[r][1] && VirtualQuery((void *)(uintptr_t)a, &mi, sizeof mi); a = (u64)(uintptr_t)mi.BaseAddress + mi.RegionSize) {
@@ -2186,7 +2239,7 @@ static void clock_add(u64 a, double v, u8 dbl)
 }
 static void clock_snap(void)
 {
-    static const u64 R[][2] = {{0x100000ull, 0x6200000ull}, {0x80000000ull, 0xA0000000ull}, {0x1000000000ull, 0x8000000000ull}};
+    static const u64 R[][2] = {{0x100000ull, GAME_IMAGE_END}, {0x80000000ull, 0xA0000000ull}, {0x1000000000ull, 0x8000000000ull}};
     MEMORY_BASIC_INFORMATION mi;
     for (int r = 0; r < 3; r++)
         for (u64 a = R[r][0]; a < R[r][1] && VirtualQuery((void *)(uintptr_t)a, &mi, sizeof mi); a = (u64)(uintptr_t)mi.BaseAddress + mi.RegionSize) {
@@ -2331,7 +2384,7 @@ static void bisect_step(u64 presents)
     if (!on || stage < 0) return;
     __try {
         if (stage == 0 && presents >= 1800) {
-            scan_region(0x100000ull, 0x6200000ull, STEP30, 1);
+            scan_region(0x100000ull, GAME_IMAGE_END, STEP30, 1);
             scan_region(0x80000000ull, 0xA0000000ull, STEP30, 1);
             scan_region(0x1000000000ull, 0x8000000000ull, STEP30, 1);
             cand = g_scan; n = g_nscan; g_scan = NULL; g_nscan = g_capscan = 0;
@@ -2507,7 +2560,7 @@ static void memcpy_wrap(SwCpu *c)
 }
 void sw_follow_copies(void)
 {
-    if (!g_memcpy_orig && install(0x494acf8ull, memcpy_wrap, &g_memcpy_orig))
+    if (!g_memcpy_orig && install(sw_sdk_addr(0x494acf8ull), memcpy_wrap, &g_memcpy_orig)   /* sdk memcpy */)
         fprintf(stderr, "[watchw] following memcpy copies\n");
 }
 #endif
@@ -2593,17 +2646,15 @@ void sw_multi_watch(u64 *cand, size_t n, int start)
 const char *sw_hooks_fps_conflict(uint64_t fn)
 {
     if (!build_ok()) return NULL;
-    switch (fn) {
-    case STEP_FN: case STEP_SETTER: return "frame step (60/90/120 fps game speed)";
-    case WATER_SETTER: return "water animation speed at high fps";
-    case CAM_SPEED_FN: return "camera turn speed at high fps";
-    case CAM_AUTO_FN: return "camera auto-turn at high fps";
-    }
+    if (fn == STEP_FN || fn == STEP_SETTER) return "frame step (60/90/120 fps game speed)";
+    if (fn == WATER_SETTER) return "water animation speed at high fps";
+    if (fn == CAM_SPEED_FN) return "camera turn speed at high fps";
+    if (fn == CAM_AUTO_FN) return "camera auto-turn at high fps";
     return NULL;
 }
 const char *sw_hooks_fps_data_conflict(uint64_t lo, uint64_t hi)
 {
     /* rodata 0x3a3d3a0: frame interval table (i64 ns: 1/60, 1/30, 1/20, 1/15, 1/12 s), see STEP_FN above */
-    if (build_ok() && lo < 0x3a3d3a0ull + 5 * 8 && hi > 0x3a3d3a0ull) return "the frame interval table (main 0x3a3d3a0)";
+    if (build_ok() && lo < M(0x3a3d3a0ull) + 5 * 8 && hi > M(0x3a3d3a0ull)) return "the frame interval table (main 0x3a3d3a0)";
     return NULL;
 }

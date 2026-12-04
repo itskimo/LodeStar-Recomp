@@ -192,7 +192,8 @@ bool Browser::start(const BrowserPaths &p)
     paths_ = p;
     make_dirs(p.cache_dir);
     settings_load(p.settings_file, &d_->s);
-    if (!d_->s.target_version.empty()) paths_.target.version = d_->s.target_version;
+    if (!d_->s.target_version.empty() && game_version_of_build(paths_.target.build_id).empty())
+        paths_.target.version = d_->s.target_version;   // only for a build whose version is not known from its id
     build_sources(d_.get(), paths_);
     cleanup_tmp(p.mods_root);                   // leftovers of an interrupted install / uninstall
     d_->api.start();

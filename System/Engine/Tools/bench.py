@@ -22,6 +22,7 @@ env.update({"SW_AUTO_A": "20,2.5", "SW_SWKBD_ANSWER": "Test", "SW_INPUT": "scrip
             # an off-screen window that never takes the focus (gfx_window_win.c): a test does not cover the
             # user's game. BENCH_PRIORITY=normal keeps the normal CPU priority (default below normal).
             "SW_BACKGROUND_WINDOW": "1"})
+env.setdefault("SW_AUDIO_VOLUME", "0")   # silent: an off-screen test must not play sound (ENV SW_AUDIO_VOLUME=.. to hear it)
 low = os.environ.get("BENCH_PRIORITY", "low") != "normal"
 affinity = 0
 for kv in sys.argv[3:]:

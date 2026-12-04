@@ -273,7 +273,8 @@ int wmain(int argc, wchar_t **wargv)
     c.p.target.build_id = opt("build-id");
     if (c.p.target.build_id.empty() && !opt("exefs").empty()) c.p.target.build_id = build_id_from_exefs(opt("exefs"));
     settings_load(c.p.settings_file, &c.s);
-    c.p.target.version = c.s.target_version.empty() ? "1.0.0" : c.s.target_version;
+    c.p.target.version = game_version_of_build(c.p.target.build_id);          // the dump's own version
+    if (c.p.target.version.empty()) c.p.target.version = c.s.target_version.empty() ? "1.0.0" : c.s.target_version;
     make_sources(c);
 
     if (cmd == "sources") {

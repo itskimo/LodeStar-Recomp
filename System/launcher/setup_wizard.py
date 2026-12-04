@@ -260,7 +260,7 @@ class Wizard:
 
     # ---- 3. game files
     def page_files(self):
-        self.title("Game files", "Pick the folder with your own extracted dump of Pokémon Legends: Arceus 1.0.0: it "
+        self.title("Game files", "Pick the folder with your own extracted dump of Pokémon Legends: Arceus (1.0.0 or 1.1.1): it "
                                  "holds an exefs folder (main, main.npdm, ...) and a romfs folder (bin, "
                                  "system_resource). Dump them from your Switch, e.g. with nxdumptool. LodeStar never "
                                  "decrypts game packages and no game files come with it.")
@@ -295,9 +295,9 @@ class Wizard:
             messagebox.showerror("Import game files", "RomFS: " + text, parent=self.root)
             return
         ver = L.exefs_version(found["exefs"])
-        if ver != "1.0.0" and not messagebox.askyesno(
-                "Import game files", f"This is game version {ver}; LodeStar supports 1.0.0 (the base game without "
-                                     "updates). Import anyway?", parent=self.root):
+        if ver not in L.SUPPORTED_VERSIONS and not messagebox.askyesno(
+                "Import game files", f"This is game version {ver}; LodeStar supports "
+                                     f"{' and '.join(L.SUPPORTED_VERSIONS)}. Import anyway?", parent=self.root):
             return
         mode = L.ask_import_mode(self.root)
         if not mode:

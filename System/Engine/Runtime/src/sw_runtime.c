@@ -527,6 +527,25 @@ static int g_trace_dispatch = 0;
  * so an abort says what failed instead of just "svcBreak". */
 static u64 g_vabort_addr;
 
+/* Fixed places in the sdk module.  The sdk is the same file in every game version, but it is loaded right after main,
+ * so it moves when main grows (1.0.0: sdk at 0x4410000; 1.1.1: 0x4460000).  They are written as 1.0.0 addresses
+ * and moved by sw_sdk_addr() to where the sdk really is (sdk_addrs_init, before the game starts). */
+#define SDK_BASE_100 0x4410000ull
+static u64 g_sdk_shift;                        /* sdk base - SDK_BASE_100 */
+static u64 g_frame_loop_addr = 0x4987ff8ULL;   /* sdk main loop entry (1.0.0 address until sdk_addrs_init) */
+static u64 g_timer_loop_addr = 0x4988324ULL;   /* sdk inner timer loop */
+u64 sw_sdk_addr(u64 addr100) { return addr100 + g_sdk_shift; }
+static void sdk_addrs_init(void)
+{
+    extern const SwModuleDesc sw_modules[];
+    extern const u32 sw_module_count;
+    for (u32 i = 0; i < sw_module_count; i++)
+        if (!strcmp(sw_modules[i].name, "sdk")) g_sdk_shift = sw_modules[i].base - SDK_BASE_100;
+    g_frame_loop_addr = sw_sdk_addr(0x4987ff8ULL);
+    g_timer_loop_addr = sw_sdk_addr(0x4988324ULL);
+    if (g_sdk_shift) fprintf(stderr, "[runtime] sdk loaded at +0x%llx from 1.0.0's place\n", (unsigned long long)g_sdk_shift);
+}
+
 static void guest_str(SwCpu *c, u64 addr, char *out, size_t cap)
 {
     size_t i = 0;
@@ -1479,7 +1498,7 @@ static inline const SwFuncEntry *call_lookup(u64 *target)
     const SwFuncEntry *fn = find_function(t);
     if (fn && !(k & 3) && k < (1ull << 34) && sw_function_count <= 0xFFFFFu && g_sj_ncallers < 128) {
         u64 idx = (u64)(fn - sw_functions);
-        int plain = fn->fn && t == k && t != g_longjmp_addr && t != 0x4988324ULL &&   /* inner timer loop count */
+        int plain = fn->fn && t == k && t != g_longjmp_addr && t != g_timer_loop_addr &&   /* inner timer loop count */
                     !(g_sj_ncallers && sj_is_caller(t));
         g_cc[call_hash(k)] = (1ull << 63) | ((u64)plain << 62) | ((u64)(t != k) << 61) |
                              ((u64)g_sj_ncallers << 54) | (((k >> 2) & 0xFFFFFFFFull) << 20) | idx;
@@ -1807,13 +1826,13 @@ static SW_NOINLINE void dispatch_one_slow(SwCpu *c, u64 target)
 
     g_dispatch_count++;
     /* Track frames: increment on entry to main loop (0x4987ff8) */
-    if (target == 0x4987ff8ULL) {
+    if (target == g_frame_loop_addr) {
         g_frame_counter++;
         fprintf(stderr, "FRAME %llu starting (cur_fn=0x%llx)\n",
                 (unsigned long long)g_frame_counter, (unsigned long long)c->cur_fn);
     }
     /* Track inner timer loop (0x4988324) - use counter for nested calls */
-    if (target == 0x4988324ULL) {
+    if (target == g_timer_loop_addr) {
         g_in_inner_timer_loop++;
     }
     if (target == g_vabort_addr && target) report_sdk_abort(c);
@@ -1855,7 +1874,7 @@ static SW_NOINLINE void dispatch_one_slow(SwCpu *c, u64 target)
         g_gen_depth--;
         c->call_depth--;
         c->cur_fn = caller_fn;
-        if (target == 0x4988324ULL && g_in_inner_timer_loop > 0)
+        if (target == g_timer_loop_addr && g_in_inner_timer_loop > 0)
             g_in_inner_timer_loop--;
         if (c->halted && (g_trap_armed || sw_thread_is_worker(c))) {
             sw_trap_jump(c);
@@ -2026,7 +2045,7 @@ static SW_NOINLINE void sw_call_slow(SwCpu *c, u64 target)
         NEWFN(c, fn - sw_functions, target);
         c->call_depth++;
         /* DEBUG: Log 0x495b390 (memset) args when dispatched */
-        if (target == 0x495b390ULL && g_debug_enabled) {
+        if (target == sw_sdk_addr(0x495b390ULL) && g_debug_enabled) {
             sw_report("debug: 0x495b390 called: dest=0x%llx fill=0x%llx size=0x%llx\n",
                       (unsigned long long)c->x[0], (unsigned long long)c->x[1], (unsigned long long)c->x[2]);
         }
@@ -2100,7 +2119,7 @@ static SW_NOINLINE void sw_call_slow(SwCpu *c, u64 target)
             }
             c->call_depth--;
             /* Decrement inner timer loop counter on exit from 0x4988324 */
-            if (target == 0x4988324ULL && g_in_inner_timer_loop > 0) {
+            if (target == g_timer_loop_addr && g_in_inner_timer_loop > 0) {
                 g_in_inner_timer_loop--;
             }
             if (c->halted) {
@@ -3372,26 +3391,26 @@ static void start_watchdog(SwCpu *c) { (void)c; }
 static void dump_pointers_before(SwCpu *c, const char *stage)
 {
     sw_report("=== Pointer dump BEFORE %s ===\n", stage);
-    dump_pointer(c, "0x432c000 (table 0x3364ef0 loads from)", 0x432c000ULL);
-    dump_pointer(c, "0x5093c00 (wait slot 0)", 0x5093c00ULL);
-    dump_pointer(c, "0x5093c08 (wait slot 1)", 0x5093c08ULL);
-    dump_pointer(c, "0x5096670", 0x5096670ULL);
-    dump_pointer(c, "0x5096688", 0x5096688ULL);
-    dump_pointer(c, "0x5085f20 (timer callback reg)", 0x5085f20ULL);
-    dump_pointer(c, "0x511f008 (fn ptr loaded by 0x476c8d0)", 0x511f008ULL);
+    dump_pointer(c, "0x432c000 (table 0x3364ef0 loads from)", 0x432c000ULL);   /* main (1.0.0) */
+    dump_pointer(c, "0x5093c00 (wait slot 0)", sw_sdk_addr(0x5093c00ULL));
+    dump_pointer(c, "0x5093c08 (wait slot 1)", sw_sdk_addr(0x5093c08ULL));
+    dump_pointer(c, "0x5096670", sw_sdk_addr(0x5096670ULL));
+    dump_pointer(c, "0x5096688", sw_sdk_addr(0x5096688ULL));
+    dump_pointer(c, "0x5085f20 (timer callback reg)", sw_sdk_addr(0x5085f20ULL));
+    dump_pointer(c, "0x511f008 (fn ptr loaded by 0x476c8d0)", sw_sdk_addr(0x511f008ULL));
     sw_report("=== End pointer dump BEFORE %s ===\n", stage);
 }
 
 static void dump_pointers_after(SwCpu *c, const char *stage)
 {
     sw_report("=== Pointer dump AFTER %s ===\n", stage);
-    dump_pointer(c, "0x432c000 (table 0x3364ef0 loads from)", 0x432c000ULL);
-    dump_pointer(c, "0x5093c00 (wait slot 0)", 0x5093c00ULL);
-    dump_pointer(c, "0x5093c08 (wait slot 1)", 0x5093c08ULL);
-    dump_pointer(c, "0x5096670", 0x5096670ULL);
-    dump_pointer(c, "0x5096688", 0x5096688ULL);
-    dump_pointer(c, "0x5085f20 (timer callback reg)", 0x5085f20ULL);
-    dump_pointer(c, "0x511f008 (fn ptr loaded by 0x476c8d0)", 0x511f008ULL);
+    dump_pointer(c, "0x432c000 (table 0x3364ef0 loads from)", 0x432c000ULL);   /* main (1.0.0) */
+    dump_pointer(c, "0x5093c00 (wait slot 0)", sw_sdk_addr(0x5093c00ULL));
+    dump_pointer(c, "0x5093c08 (wait slot 1)", sw_sdk_addr(0x5093c08ULL));
+    dump_pointer(c, "0x5096670", sw_sdk_addr(0x5096670ULL));
+    dump_pointer(c, "0x5096688", sw_sdk_addr(0x5096688ULL));
+    dump_pointer(c, "0x5085f20 (timer callback reg)", sw_sdk_addr(0x5085f20ULL));
+    dump_pointer(c, "0x511f008 (fn ptr loaded by 0x476c8d0)", sw_sdk_addr(0x511f008ULL));
     sw_report("=== End pointer dump AFTER %s ===\n", stage);
 }
 
@@ -4639,6 +4658,7 @@ int main(int argc, char **argv)
                       !g_debug_enabled && !getenv("SW_CALL_DUMP") && !(cf && *cf == '0') &&
                       !getenv("SW_WATCHDOG");          /* the watchdog reads g_dispatch_count */
     }
+    sdk_addrs_init();
     g_vabort_addr = lookup_symbol_in_all_modules("_ZN2nn4diag6detail10VAbortImplEPKcS3_S3_iPKNS_6ResultEPKNS_2os17UserExceptionInfoES3_RSt9__va_list");
     sj_scan(&cpu);   /* setjmp callers and resume points */
     {   /* direct-index call table (see g_plain_idx); SW_CALL_IDX=0 turns it off */
@@ -4649,7 +4669,7 @@ int main(int argc, char **argv)
             for (u32 i = 0; pl && i < sw_function_count; i++) {
                 u64 a = sw_functions[i].addr;
                 pl[i] = sw_functions[i].fn && a < 0xFF000000ULL && redirect(a) == a && a != g_longjmp_addr &&
-                        a != 0x4988324ULL && a != g_vabort_addr && !(g_sj_ncallers && sj_is_caller(a));
+                        a != g_timer_loop_addr && a != g_vabort_addr && !(g_sj_ncallers && sj_is_caller(a));
                 n += pl[i];
             }
             for (int k = 0; pl && k < g_nhooked; k++)   /* hooked before the table existed */
@@ -4845,7 +4865,9 @@ int main(int argc, char **argv)
          * allocator vtable when this ran afterwards). */
         /* Call nninitStartup first (fallback path per Phase 1 step 4) */
         {
-            const u64 nninitStartup_addr = 0x0283cf10ULL; /* main+0x0273cf10 */
+            /* main exports it by name: 0x283cf10 in 1.0.0, elsewhere in 1.1.1 */
+            u64 nninitStartup_addr = lookup_symbol_in_all_modules("nninitStartup");
+            if (!nninitStartup_addr) nninitStartup_addr = 0x0283cf10ULL;
             const SwFuncEntry *fn = find_function(nninitStartup_addr);
             if (!fn) {
                 printf("nninitStartup: no recompiled function at 0x%llx\n",
@@ -4929,7 +4951,9 @@ int main(int argc, char **argv)
 
         /* Call nnMain */
         {
-            const u64 nnMain_addr = 0x0283d160ULL; /* main+0x0273d160 */
+            /* main exports it by name: 0x283d160 in 1.0.0, elsewhere in 1.1.1 */
+            u64 nnMain_addr = lookup_symbol_in_all_modules("nnMain");
+            if (!nnMain_addr) nnMain_addr = 0x0283d160ULL;
             const SwFuncEntry *fn = find_function(nnMain_addr);
             if (!fn) {
                 printf("nnMain: no recompiled function at 0x%llx\n",

@@ -546,6 +546,7 @@ def audio_env(enabled, volume) -> dict:
 # main module build ids (first 4 bytes of the NSO module id at 0x40) of the game versions; the runtime's fps /
 # camera / water hooks are per build (src/sw_hooks.c)
 GAME_BUILDS = {"7fcad279": "1.0.0", "aee8f150": "1.1.1"}
+SUPPORTED_VERSIONS = ("1.0.0", "1.1.1")          # sw_hooks.c kMain111 maps 1.0.0's fixes to 1.1.1
 
 
 def game_version(main_nso: Path) -> tuple[str, str]:
@@ -3565,9 +3566,9 @@ class LauncherApp:
             messagebox.showerror("Import game files", "RomFS: " + text)
             return
         ver = exefs_version(found["exefs"])
-        if ver != "1.0.0" and not messagebox.askyesno(
-                "Import game files", f"This ExeFS is game version {ver}, but this build supports 1.0.0 only "
-                "(the frame-rate fixes and hooks are made for it). Import anyway?"):
+        if ver not in SUPPORTED_VERSIONS and not messagebox.askyesno(
+                "Import game files", f"This ExeFS is game version {ver}, but LodeStar supports "
+                f"{' and '.join(SUPPORTED_VERSIONS)} (the frame-rate fixes are made for them). Import anyway?"):
             return
         mode = ask_import_mode(self.root)
         if not mode:
