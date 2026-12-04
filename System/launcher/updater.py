@@ -98,6 +98,21 @@ def check(repo: str = REPO, root: Path | None = None, timeout: float = 15) -> di
     tag = rel.get("tag_name", "")
     if not tag or not newer(tag, cur):
         return out
+    r = _release(rel, timeout)
+    if r["error"]:
+        out["error"] = r["error"]
+        return out
+    out.update(available=True, version=r["version"], kind=r["kind"], notes=r["notes"], zip_url=r["zip_url"],
+               sha256=r["sha256"])
+    return out
+
+
+def _release(rel: dict, timeout: float = 15) -> dict:
+    """One GitHub release: {"version", "date", "kind", "notes", "zip_url", "sha256", "error"}.  kind is what this
+    release changed since the one before it (its update.json; none: "recompile", the safe, full path)."""
+    tag = rel.get("tag_name", "")
+    out = {"version": tag.lstrip("vV"), "date": (rel.get("published_at") or "")[:10], "kind": "recompile",
+           "notes": rel.get("body") or "", "zip_url": "", "sha256": "", "error": ""}
     assets = {a.get("name"): a.get("browser_download_url") for a in rel.get("assets", [])}
     manifest = {}
     if assets.get("update.json"):
@@ -110,10 +125,48 @@ def check(repo: str = REPO, root: Path | None = None, timeout: float = 15) -> di
     if not zname or not assets.get(zname):
         out["error"] = f"release {tag} has no portable zip"
         return out
-    kind = manifest.get("kind") if manifest.get("kind") in KINDS else "recompile"   # unknown: the safe, full path
-    out.update(available=True, version=tag.lstrip("vV"), kind=kind, notes=manifest.get("notes") or rel.get("body", ""),
-               zip_url=assets[zname], sha256=(manifest.get("sha256") or "").lower())
+    if manifest.get("kind") in KINDS:
+        out["kind"] = manifest["kind"]
+    out.update(notes=manifest.get("notes") or out["notes"], zip_url=assets[zname],
+               sha256=(manifest.get("sha256") or "").lower())
     return out
+
+
+def releases(repo: str = REPO, timeout: float = 15) -> list[dict]:
+    """Every published release (no drafts), newest first, as _release() gives them.  Raises OSError / ValueError
+    when GitHub cannot be reached."""
+    data = json.loads(_get(f"https://api.github.com/repos/{repo}/releases?per_page=50", timeout))
+    out = [_release(rel, timeout) for rel in data if not rel.get("draft") and rel.get("tag_name")]
+    return sorted(out, key=lambda r: vtuple(r["version"]), reverse=True)
+
+
+def switch_kind(target: str, current: str, rels: list[dict]) -> str:
+    """The work going from version current to version target needs (either direction): the most any release
+    between them changed - going back undoes exactly what the newer ones did.  A version that is not a release
+    (a developer build) may differ in anything: recompile."""
+    if vtuple(target) == vtuple(current):
+        return "launcher"                                   # the same version again: the same files
+    lo, hi = sorted((target, current), key=vtuple)
+    known = {vtuple(r["version"]) for r in rels}
+    if vtuple(lo) not in known or vtuple(hi) not in known:
+        return "recompile"
+    kinds = [r["kind"] for r in rels if vtuple(lo) < vtuple(r["version"]) <= vtuple(hi)]
+    return max(kinds, key=KINDS.index, default="launcher")
+
+
+def switch_info(rel: dict, rels: list[dict], root: Path | None = None) -> dict:
+    """What start_apply() needs to install release rel instead of the current version (an update, a rollback or
+    the same version again), in check()'s shape."""
+    cur = current_version(root)
+    return {"available": True, "current": cur, "version": rel["version"], "kind": switch_kind(rel["version"], cur, rels),
+            "notes": rel["notes"], "zip_url": rel["zip_url"], "sha256": rel["sha256"], "error": rel["error"],
+            "rollback": newer(cur, rel["version"])}
+
+
+def is_dev_checkout(root: Path | None = None) -> bool:
+    """The git working copy of LodeStar itself: installing a release over it would overwrite the source being
+    worked on (git switches versions there)."""
+    return (Path(root or project_root()) / ".git").exists()
 
 
 def download(info: dict, progress=None) -> Path:

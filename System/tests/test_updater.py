@@ -20,6 +20,31 @@ def test_kind_of_change():
     assert up.kind_of_change(["System/Engine/Runtime/gfx/vk/vk_fsr.c", "System/Engine/Source/swrecomp/arm64/emit.py"]) == "recompile"
 
 
+def test_switch_kind():
+    rels = [{"version": "0.1.3", "kind": "launcher"}, {"version": "0.1.2", "kind": "rebuild"},
+            {"version": "0.1.1", "kind": "launcher"}, {"version": "0.1.0", "kind": "recompile"}]
+    assert up.switch_kind("0.1.2", "0.1.3", rels) == "launcher"     # rolls back only 0.1.3's launcher change
+    assert up.switch_kind("0.1.1", "0.1.3", rels) == "rebuild"      # also undoes 0.1.2's runtime change
+    assert up.switch_kind("0.1.3", "0.1.1", rels) == "rebuild"      # the same span forwards
+    assert up.switch_kind("0.1.0", "0.1.3", rels) == "rebuild"      # 0.1.0's own change is not undone
+    assert up.switch_kind("0.1.3", "0.1.3", rels) == "launcher"
+    assert up.switch_kind("0.1.2", "0.1.4", rels) == "recompile"    # 0.1.4 is no release: unknown changes
+
+
+def test_switch_info(tmp_path):
+    (tmp_path / "System").mkdir()
+    (tmp_path / "System" / "VERSION").write_text("0.1.3")
+    rels = [{"version": "0.1.3", "kind": "launcher", "notes": "", "zip_url": "u3", "sha256": "", "error": ""},
+            {"version": "0.1.2", "kind": "rebuild", "notes": "old", "zip_url": "u2", "sha256": "ab", "error": ""}]
+    i = up.switch_info(rels[1], rels, tmp_path)
+    assert i["rollback"] and i["current"] == "0.1.3" and i["version"] == "0.1.2" and i["kind"] == "launcher"
+    assert i["zip_url"] == "u2" and i["sha256"] == "ab"
+    assert not up.switch_info(rels[0], rels, tmp_path)["rollback"]
+    assert not up.is_dev_checkout(tmp_path)
+    (tmp_path / ".git").mkdir()
+    assert up.is_dev_checkout(tmp_path)
+
+
 def test_protected_and_apply(tmp_path):
     for p in ("Game/exefs/main", "Mods/x.txt", "Settings/launcher.json", "System/build_work/out/save/main",
               "System/build_work/gen/sw_chunk_0001.c"):

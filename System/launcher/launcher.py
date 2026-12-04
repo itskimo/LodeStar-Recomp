@@ -1737,7 +1737,7 @@ class LauncherApp:
                           (", ".join(parts) if parts else "default (runs until closed)"))
 
     def on_options(self) -> None:
-        """Tabbed settings: Game, Debugging, Build, Launcher."""
+        """Tabbed settings: Game, Debugging, Build, Launcher, Releases."""
         c = COLORS
         win = tk.Toplevel(self.root)
         win.title("Options")
@@ -2072,6 +2072,105 @@ class LauncherApp:
                           "mods and settings. It asks first whether to keep a copy of your saves (Documents\\LodeStar "
                           "saves).", style="Muted.TLabel", wraplength=420, justify="left").pack(anchor="w", pady=(18, 0))
         ttk.Button(l, text="Uninstall LodeStar...", command=lambda: self.on_uninstall(win)).pack(anchor="w", pady=(6, 0))
+
+        # --- Releases: every LodeStar release on GitHub; install an older one to roll back (updater.py) ----------
+        rf = tab("Releases")
+        cur_ver = updater.current_version(self.root_dir)
+        dev = updater.is_dev_checkout(self.root_dir)
+        ttk.Label(rf, text=f"Installed: LodeStar {cur_ver}", style="Card.TLabel").pack(anchor="w")
+        ttk.Label(rf, text="Every LodeStar release. Pick one and install it to roll back to an older version (or "
+                           "forward again). Your game files, mods, settings, saves and built game are kept.",
+                  style="Muted.TLabel", wraplength=420, justify="left").pack(anchor="w", pady=(4, 0))
+        rel_tv = ttk.Treeview(rf, columns=("version", "date", "needs"), show="headings", height=6, selectmode="browse")
+        for col, title, width in (("version", "Version", 120), ("date", "Released", 100),
+                                  ("needs", "Installing it needs", 200)):
+            rel_tv.heading(col, text=title)
+            rel_tv.column(col, width=width, anchor="w")
+        rel_tv.pack(fill="x", pady=(10, 0))
+        rel_info = ttk.Label(rf, text="", style="Muted.TLabel", wraplength=420, justify="left")
+        rel_info.pack(anchor="w", pady=(8, 0))
+        rr = ttk.Frame(rf, style="Card.TFrame")
+        rr.pack(fill="x", pady=(10, 0))
+        btn_install = ttk.Button(rr, text="Install this version", state="disabled", command=lambda: rel_install())
+        btn_install.pack(side="left")
+        ttk.Button(rr, text="Refresh", command=lambda: rel_load()).pack(side="left", padx=6)
+        rels: list[dict] = []
+        needs_text = {"launcher": "Nothing to build", "rebuild": "A game rebuild (minutes)",
+                      "recompile": "A full recompile (10-30 min)"}
+
+        def rel_selected() -> dict | None:
+            sel = rel_tv.selection()
+            return next((r for r in rels if r["version"] == sel[0]), None) if sel else None
+
+        def rel_pick(_e=None) -> None:
+            r = rel_selected()
+            if not r:
+                return
+            rel_info.configure(text=r["error"] or (r["notes"] or "No release notes.").strip()[:600]
+                               + ("\n\nDeveloper copy (a git checkout): switch versions with git here." if dev else ""))
+            same = updater.vtuple(r["version"]) == updater.vtuple(cur_ver)
+            verb = "Reinstall" if same else "Roll back to" if updater.newer(cur_ver, r["version"]) else "Update to"
+            ok = not (r["error"] or dev or self.task)
+            btn_install.configure(text=f"{verb} {r['version']}", state="normal" if ok else "disabled")
+
+        def rel_show(got: list[dict], err: str) -> None:
+            try:
+                if not rf.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            rels[:] = got
+            for r in got:
+                same = updater.vtuple(r["version"]) == updater.vtuple(cur_ver)
+                rel_tv.insert("", "end", iid=r["version"], values=(
+                    r["version"] + ("  (installed)" if same else ""), r["date"],
+                    "-" if same else needs_text[updater.switch_kind(r["version"], cur_ver, got)]))
+            rel_info.configure(text=f"GitHub could not be reached: {err}" if err else
+                               "No releases yet." if not got else
+                               "This is the developer copy (a git checkout): switch versions with git here - "
+                               "installing a release would overwrite the source." if dev else
+                               "Pick a release to see what changed in it.")
+
+        def rel_load() -> None:
+            rel_tv.delete(*rel_tv.get_children())
+            btn_install.configure(text="Install this version", state="disabled")
+            rel_info.configure(text="Loading the releases from GitHub...")
+
+            def work():
+                try:
+                    got, err = updater.releases(), ""
+                except (OSError, ValueError) as e:
+                    got, err = [], str(e)
+                self.root.after(0, lambda: rel_show(got, err))
+            threading.Thread(target=work, daemon=True).start()
+
+        def rel_install() -> None:
+            r = rel_selected()
+            if not r or dev or self.task:
+                return
+            info = updater.switch_info(r, rels, self.root_dir)
+            what = {"launcher": "Only the launcher changes: nothing is rebuilt.",
+                    "rebuild": "The game runtime differs: afterwards the game is rebuilt (a few minutes).",
+                    "recompile": "The recompiler differs: afterwards the game's code is translated again and "
+                                 "rebuilt (10-30 minutes)."}[info["kind"]]
+            verb = "Roll back" if info["rollback"] else "Install"
+            back = ("\n\nThe older launcher will offer the newest version again at start; just ignore it, or turn "
+                    "off 'Check for updates at start' (Launcher tab)." if info["rollback"] else "")
+            if not messagebox.askyesno(f"{verb}: LodeStar {r['version']}",
+                                       f"LodeStar {info['current']} -> {r['version']}\n\n{what}\n\nYour game files, "
+                                       "mods, settings, saves and built game are kept. The launcher closes and "
+                                       "starts again." + back, parent=win):
+                return
+            close()
+            self._download_and_apply(info)
+
+        rel_tv.bind("<<TreeviewSelect>>", rel_pick)
+        rel_holder = str(rf.master.master)                 # the tab: rf sits in a canvas in the tab's frame
+
+        def rel_first_open(_e=None) -> None:               # asks GitHub only once the tab is opened
+            if str(nb.select()) == rel_holder and not rels and "Loading" not in str(rel_info.cget("text")):
+                rel_load()
+        nb.bind("<<NotebookTabChanged>>", rel_first_open, add="+")
 
         def reset():
             if not messagebox.askyesno("Reset", "Reset every option to its default?", parent=win):
@@ -3032,6 +3131,10 @@ class LauncherApp:
                                    "settings, saves and built game are kept. The launcher closes and starts again."
                                    + (f"\n\nWhat's new:\n{notes[:600]}" if notes else "")):
             return
+        self._download_and_apply(info)
+
+    def _download_and_apply(self, info: dict) -> None:
+        """Download a release (updater.check / updater.switch_info), then hand over to the update helper."""
         self.btn_update.configure(state="disabled")
         self.task_var.set("Downloading the update...")
 
