@@ -317,3 +317,45 @@ def test_easy_build_plan():
     assert plan(True, [], "1.0.0", "1.0.0", False, True, False, True) == ["xlate", "shaders"]
     # unknown dump version ('' when main is unreadable) does not force a recompile
     assert plan(True, [], "", "1.0.0", True, True, False, False) == ["shaders"]
+
+
+class ImportDumpTests(unittest.TestCase):
+    """use_dump_in_place / copy_dump / game_copies (Import game files: use them where they are, or copy)."""
+
+    def setUp(self):
+        import launcher.launcher as LL
+        self.L = LL
+        self.tmp = Path(tempfile.mkdtemp())
+        self.root = self.tmp / "install"
+        self.root.mkdir()
+        self._orig = LL._project_root
+        LL._project_root = lambda: self.root
+        self.dump = self.tmp / "my dump"
+        for p in ("exefs/main", "romfs/bin/a.bin"):
+            (self.dump / p).parent.mkdir(parents=True, exist_ok=True)
+            (self.dump / p).write_text("x")
+        self.found = {"exefs": self.dump / "exefs", "romfs": self.dump / "romfs", "why": ""}
+
+    def tearDown(self):
+        import shutil
+        self.L._project_root = self._orig
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_in_place_copies_nothing(self):
+        self.L.use_dump_in_place(self.found)
+        self.assertFalse((self.root / "Game").exists())
+        self.assertEqual(self.L._resolve_exefs(), (self.dump / "exefs").resolve())
+        self.assertEqual(self.L._resolve_romfs(), (self.dump / "romfs").resolve())
+
+    def test_copy_then_in_place_offers_the_copies(self):
+        self.L.copy_dump(self.found, self.root)
+        self.assertTrue((self.root / "Game/romfs/bin/a.bin").is_file())
+        self.L.copy_dump(self.found, self.root)                  # again: the earlier copy goes to _old_
+        copies = self.L.game_copies(self.root, self.found)
+        self.assertEqual({p.name for p in copies if not p.name.startswith("_old_")}, {"exefs", "romfs"})
+        self.assertTrue(any(p.name.startswith("_old_") for p in copies))
+        # the dump in use is never offered, even when it is inside Game/
+        inside = {"exefs": self.root / "Game/exefs", "romfs": self.root / "Game/romfs"}
+        self.assertEqual({p.name for p in self.L.game_copies(self.root, inside)
+                          if not p.name.startswith("_old_")}, set())
+        self.assertTrue((self.dump / "exefs/main").is_file())     # the player's folder is untouched

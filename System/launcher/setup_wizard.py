@@ -299,26 +299,20 @@ class Wizard:
                 "Import game files", f"This is game version {ver}; LodeStar supports 1.0.0 (the base game without "
                                      "updates). Import anyway?", parent=self.root):
             return
+        mode = L.ask_import_mode(self.root)
+        if not mode:
+            return
+        if mode == "place":                                 # nothing copied
+            L.use_dump_in_place(found)
+            L.offer_delete_copies(self.root, ROOT, found)
+            self.refresh_files()
+            return
         self.busy = True
         self.files_var.set("Copying your game files... (the RomFS is about 6 GB)")
-        game = ROOT / "Game"
 
         def work():
-            stamp = time.strftime("%Y%m%d_%H%M%S")
             try:
-                game.mkdir(exist_ok=True)
-                for name in ("exefs", "romfs"):
-                    dst, s = game / name, found[name]
-                    if dst.exists() and dst.resolve() == s.resolve():
-                        continue
-                    if dst.exists():
-                        old = game / f"_old_{stamp}"
-                        old.mkdir(exist_ok=True)
-                        shutil.move(str(dst), str(old / name))
-                    shutil.copytree(s, dst)
-                cfg = L._load_config()
-                cfg["exefs_dir"], cfg["romfs_dir"] = "Game/exefs", "Game/romfs"
-                L._save_config(cfg)
+                L.copy_dump(found, ROOT)
                 self.q.put(("files", ""))
             except OSError as e:
                 self.q.put(("files", str(e)))

@@ -154,6 +154,125 @@ def exefs_version(exefs: Path) -> str:
     return known.get(bid, f"unknown ({bid or 'not an NSO'})")
 
 
+# ---- importing a dump: use it where it is, or copy it into Game/ (launcher and setup wizard) -------------------------
+def use_dump_in_place(found: dict) -> None:
+    """Point the config at the dump's own exefs/ and romfs/ (absolute paths): nothing is copied."""
+    cfg = _load_config()
+    cfg["exefs_dir"], cfg["romfs_dir"] = found["exefs"].resolve().as_posix(), found["romfs"].resolve().as_posix()
+    _save_config(cfg)
+
+
+def copy_dump(found: dict, root: Path, log=None) -> None:
+    """Copy the dump's exefs/ and romfs/ into Game/ (~6 GB more on the disk) and point the config there.  An older
+    dump in Game/ is moved to Game/_old_<time>, never deleted.  log(text) gets the progress.  Raises OSError."""
+    game = Path(root) / "Game"
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    game.mkdir(exist_ok=True)
+    for name in ("exefs", "romfs"):
+        dst, srcp = game / name, found[name]
+        if dst.exists() and dst.resolve() == srcp.resolve():
+            continue
+        if dst.exists():
+            old = game / f"_old_{stamp}"
+            old.mkdir(exist_ok=True)
+            shutil.move(str(dst), str(old / name))
+            log and log(f"[import] old {name} moved to {old}")
+        log and log(f"[import] copying {name}... (the RomFS is ~6 GB)")
+        shutil.copytree(srcp, dst)
+    cfg = _load_config()
+    cfg["exefs_dir"], cfg["romfs_dir"] = "Game/exefs", "Game/romfs"
+    _save_config(cfg)
+
+
+def game_copies(root: Path, keep: dict | None = None) -> list[Path]:
+    """The copies of game files LodeStar made in Game/ (exefs, romfs, _old_*), except a folder of keep (the dump
+    in use) or one that holds it."""
+    game = Path(root) / "Game"
+    if not game.is_dir():
+        return []
+    keep_paths = [p.resolve() for p in (keep or {}).values() if isinstance(p, Path)]
+    out = []
+    for p in sorted(game.iterdir()):
+        if not p.is_dir() or not (p.name in ("exefs", "romfs") or p.name.startswith("_old_")):
+            continue
+        r = p.resolve()
+        if any(k == r or r in k.parents for k in keep_paths):
+            continue
+        out.append(p)
+    return out
+
+
+def folder_size(path: Path) -> int:
+    total = 0
+    for dirpath, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(dirpath, f))
+            except OSError:
+                pass
+    return total
+
+
+def ask_import_mode(parent) -> str | None:
+    """The two ways to add a dump: "place" (use it where it is, the default *) or "copy" (into Game/).  None:
+    cancelled."""
+    T = ui.T
+    win = tk.Toplevel(parent)
+    win.title("Import game files")
+    win.configure(bg=T["canvas"])
+    win.transient(parent)
+    win.resizable(False, False)
+    body = tk.Frame(win, bg=T["canvas"], padx=22, pady=18)
+    body.pack(fill="both", expand=True)
+    tk.Label(body, text="How should LodeStar use your game files?", bg=T["canvas"], fg=T["ink"],
+             font=ui.F(13, 600)).pack(anchor="w")
+    choice = tk.StringVar(value="place")
+    for value, title, text in (
+            ("place", "Use them where they are  *",
+             "Nothing is copied: no extra space on the disk. Keep the folder where it is - if you move or delete "
+             "it, import it again."),
+            ("copy", "Copy them into LodeStar",
+             "About 6 GB more on the disk (the files are then there twice). The game keeps working if you move or "
+             "delete your folder.")):
+        tk.Radiobutton(body, text=title, variable=choice, value=value, bg=T["canvas"], fg=T["ink"],
+                       selectcolor=T["canvas"], activebackground=T["canvas"], activeforeground=T["ink"],
+                       font=ui.F(11, 600)).pack(anchor="w", pady=(14, 0))
+        tk.Label(body, text=text, bg=T["canvas"], fg=T["inkMuted80"], font=ui.F(10), wraplength=400,
+                 justify="left").pack(anchor="w", padx=(26, 0))
+    tk.Label(body, text="* recommended", bg=T["canvas"], fg=T["inkMuted48"], font=ui.F(9)).pack(anchor="w",
+                                                                                               pady=(14, 0))
+    result = []
+    foot = tk.Frame(body, bg=T["canvas"])
+    foot.pack(fill="x", pady=(16, 0))
+    ui.PillButton(foot, "Continue", lambda: (result.append(choice.get()), win.destroy()),
+                  kind="primary").pack(side="right")
+    ui.PillButton(foot, "Cancel", win.destroy).pack(side="right", padx=(0, 8))
+    win.bind("<Return>", lambda _e: (result.append(choice.get()), win.destroy()))
+    win.bind("<Escape>", lambda _e: win.destroy())
+    win.update_idletasks()
+    x = parent.winfo_rootx() + (parent.winfo_width() - win.winfo_reqwidth()) // 2
+    y = parent.winfo_rooty() + (parent.winfo_height() - win.winfo_reqheight()) // 3
+    win.geometry(f"+{max(0, x)}+{max(0, y)}")
+    win.grab_set()
+    win.wait_window()
+    return result[0] if result else None
+
+
+def offer_delete_copies(parent, root: Path, found: dict) -> None:
+    """After choosing "use them where they are": LodeStar's own earlier copies in Game/ are no longer used -
+    offer to delete them (the dump in use is never among them)."""
+    copies = game_copies(root, found)
+    if not copies:
+        return
+    size = sum(folder_size(p) for p in copies) / 2**30
+    names = "\n".join(f"  Game\\{p.name}" for p in copies)
+    if messagebox.askyesno("Import game files", "LodeStar still has its own copy of game files that is no longer "
+                           f"used ({size:.1f} GB):\n\n{names}\n\nDelete it? Your folder\n  {found['romfs'].parent}\n"
+                           "is kept.", parent=parent):
+        for p in copies:
+            shutil.rmtree(p, ignore_errors=True)
+
+
 def game_files_check(root: Path) -> tuple[bool, str]:
     """ExeFS (all modules) and RomFS usable?  The Mods tab needs both, as Play does."""
     exefs = _resolve_exefs()
@@ -2529,7 +2648,7 @@ class LauncherApp:
             keys = None
             try:
                 import pla_save
-                keys = pla_save.keys_from_game(self.root_dir / "Game" / "exefs",
+                keys = pla_save.keys_from_game(_resolve_exefs(),
                                                self.root_dir / SYSTEM_DIR / "Build" / "Cache" / "modules",
                                                sample=save_tools.save_dir(self.work) / "main")
             except Exception:
@@ -3002,7 +3121,7 @@ class LauncherApp:
                 rows = pc_check.check_pc(system)
             except Exception as e:                        # never leave the button stuck on "checking"
                 rows = []
-                self.root.after(0, lambda: self.log(f"[build] PC check failed: {e}", "warn"))
+                self.root.after(0, lambda e=e: self.log(f"[build] PC check failed: {e}", "warn"))
             try:
                 self.root.after(0, lambda: self._pc_checked(rows))
             except (RuntimeError, tk.TclError):
@@ -3154,7 +3273,7 @@ class LauncherApp:
                     f"Downloading the update... {d / 2**20:.1f} of {t / 2**20:.1f} MB" if t else "Downloading the update...")))
                 self.root.after(0, lambda: self._apply_update(z, info))
             except (OSError, ValueError) as e:
-                self.root.after(0, lambda: (messagebox.showerror("Update", f"The update could not be downloaded: {e}"),
+                self.root.after(0, lambda e=e: (messagebox.showerror("Update", f"The update could not be downloaded: {e}"),
                                             self.btn_update.configure(state="normal"), self.task_var.set("Nothing running")))
         threading.Thread(target=work, daemon=True).start()
 
@@ -3418,7 +3537,7 @@ class LauncherApp:
     def on_import_dump(self) -> None:
         """Your own already-extracted dump (no decryption here, no keys): a folder holding exefs/ and romfs/ - from
         your console (nxdumptool: ExeFS / RomFS dump) or an emulator's 'Dump RomFS / ExeFS'.  Both are checked, then
-        copied into Game/ (an older dump there is moved to Game/_old_<time>, never deleted)."""
+        used where they are or copied into Game/ (ask_import_mode; copy_dump)."""
         src = filedialog.askdirectory(title="Folder with your extracted game files (holds exefs and romfs)",
                                       initialdir=str(self.root_dir))
         if not src:
@@ -3437,30 +3556,24 @@ class LauncherApp:
                 "Import game files", f"This ExeFS is game version {ver}, but this build supports 1.0.0 only "
                 "(the frame-rate fixes and hooks are made for it). Import anyway?"):
             return
+        mode = ask_import_mode(self.root)
+        if not mode:
+            return
         game = self.root_dir / "Game"
+        if mode == "place":
+            use_dump_in_place(found)
+            self.log(f"[import] using {found['exefs']} + {found['romfs']} where they are (nothing copied), "
+                     f"game version {ver}", "system")
+            offer_delete_copies(self.root, self.root_dir, found)
+            self.refresh_status()
+            return
 
         def work():
-            import shutil
-            stamp = time.strftime("%Y%m%d_%H%M%S")
             try:
-                game.mkdir(exist_ok=True)
-                for name in ("exefs", "romfs"):
-                    dst, srcp = game / name, found[name]
-                    if dst.exists() and dst.resolve() == srcp.resolve():
-                        continue
-                    if dst.exists():
-                        old = game / f"_old_{stamp}"
-                        old.mkdir(exist_ok=True)
-                        shutil.move(str(dst), str(old / name))
-                        self.root.after(0, lambda o=old, n=name: self.log(f"[import] old {n} moved to {o}", "system"))
-                    self.root.after(0, lambda n=name: self.log(f"[import] copying {n}... (the RomFS is ~6 GB)", "system"))
-                    shutil.copytree(srcp, dst)
-                cfg = _load_config()
-                cfg["exefs_dir"], cfg["romfs_dir"] = "Game/exefs", "Game/romfs"
-                _save_config(cfg)
+                copy_dump(found, self.root_dir, lambda t: self.root.after(0, lambda: self.log(t, "system")))
                 self.root.after(0, lambda: (self.log(f"[import] done: game version {ver}", "system"), self.refresh_status()))
             except OSError as e:
-                self.root.after(0, lambda: messagebox.showerror("Import game files", f"Copying failed: {e}"))
+                self.root.after(0, lambda e=e: messagebox.showerror("Import game files", f"Copying failed: {e}"))
         self.log(f"[import] {found['exefs']} + {found['romfs']} -> {game}", "system")
         self._importing = True
 
