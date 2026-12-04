@@ -1,7 +1,8 @@
-// sw_perfhud.cpp - the detailed performance overlay ("Performance overlay: Detailed", F10).
+// sw_perfhud.cpp - the performance overlay ("Performance overlay" in the launcher, F3 / F10 in the game).
 //
-// Modes (src/sw_menu.c keeps the mode: sw_menu_fps_counter): 0 off, 1 the small FPS line (gfx/vk/sw_menu_vk.c draws
-// it), 2 this panel.  F3 switches between off and the FPS line, F10 goes off -> FPS -> detailed -> off.
+// Modes (src/sw_menu.c keeps the mode: sw_menu_fps_counter), F3 / F10 go through them in order:
+//   0 off, 1 the frame rate alone ("60"), 2 compact (frame rate, frame time, worst frame; one value a line),
+//   3 the detailed panel.  1 and 2 are a small rounded gray box with white Bahnschrift text (perfhud_counter).
 //
 // What it shows and where it comes from:
 //   frame rate, average / 1% low / 0.1% low / worst over the last 10 s, a frame-time graph - the presents
@@ -42,7 +43,7 @@ extern "C" int sw_dlaa_state(void);              // src/sw_menu.c: 1 = DLAA runn
 enum { PERF_CNT_PIPE_ASYNC_ = 0, PERF_CNT_PIPE_BUILT_ = 7 };   // gfx/compat/host.h order
 
 static int hud_mode(void) { return sw_menu_fps_counter(); }
-extern "C" int sw_perfhud_gpu_wanted(void) { return hud_mode() == 2; }
+extern "C" int sw_perfhud_gpu_wanted(void) { return hud_mode() == 3; }
 
 // ---- presents (present thread only)
 enum { RING = 4096, GRAPH = 240 };
@@ -86,7 +87,7 @@ static DWORD WINAPI sampler(void *)
     std::unordered_map<DWORD, uint64_t> last_thread;
     std::unordered_map<DWORD, double> last_wait;
     DWORD pid = GetCurrentProcessId();
-    while (hud_mode() == 2) {
+    while (hud_mode() == 3) {
         Machine m;
         m.cores = cores;
         LARGE_INTEGER now;
@@ -252,11 +253,86 @@ struct Line {
     void gap(float g) { x += g; }
 };
 
-extern "C" void perfhud_layout(float W, float H, float s, ImFont *body, ImFont *small)
+// Modes 1 and 2: the frame rate over the last second (x frame generation) (refreshed twice a second, so it does not flicker), the
+// average frame time over the same second and the worst frame of the last 5 s.
+static void perfhud_counter(float s, int mode, ImFont *big, ImFont *small)
+{
+    static LARGE_INTEGER last;
+    static float fps, avg_ms, worst_ms;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (!last.QuadPart || (double)(now.QuadPart - last.QuadPart) / (double)g_qpf.QuadPart >= 0.5) {
+        last = now;
+        uint32_t have = g_n < RING ? g_n : RING, k = 0;
+        double sum = 0, sec = 0;
+        uint32_t in_sec = 0;
+        float worst = 0;
+        while (k < have && sum < 5000.0) {
+            float ms = g_ms[(g_n - 1 - k) % RING];
+            if (sum < 1000.0) { sec += ms; in_sec++; }
+            if (ms > worst) worst = ms;
+            sum += ms;
+            k++;
+        }
+        fps = sec > 0 ? (float)(1000.0 * in_sec / sec) : 0;
+        avg_ms = in_sec ? (float)(sec / in_sec) : 0;
+        worst_ms = worst;
+    }
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    const ImU32 white = IM_COL32(255, 255, 255, 255), soft = IM_COL32(255, 255, 255, 190);
+    // frame generation: the counter shows what reaches the screen (the game's frames x the multiplier in use,
+    // which the monitor's refresh rate may lower); compact mode names the game's own rate too
+    int fg = sw_fg_effective();
+    char num[16], l2[32], l3[32], l4[48] = "";
+    snprintf(num, sizeof num, "%.0f", fps * (fg > 1 ? fg : 1));
+    if (fg > 1) snprintf(l4, sizeof l4, "game %.0f + gen %dx", fps, fg);
+    float pad_x = 12 * s, pad_y = 8 * s, gap = 2 * s, x0 = 14 * s, y0 = 14 * s;
+    float fb = big->FontSize, fs = small->FontSize;
+    ImVec2 nb = big->CalcTextSizeA(fb, FLT_MAX, 0, num);
+    float w = nb.x, h = fb;
+    if (mode == 2) {
+        snprintf(l2, sizeof l2, "%.1f ms", avg_ms);
+        snprintf(l3, sizeof l3, "worst %.0f ms", worst_ms);
+        ImVec2 fl = small->CalcTextSizeA(fs, FLT_MAX, 0, "FPS");
+        float w1 = nb.x + 5 * s + fl.x;
+        float w2 = small->CalcTextSizeA(fs, FLT_MAX, 0, l2).x, w3 = small->CalcTextSizeA(fs, FLT_MAX, 0, l3).x;
+        w = w1 > w2 ? w1 : w2;
+        if (w3 > w) w = w3;
+        h = fb + 2 * (gap + fs);
+        if (l4[0]) {
+            float w4 = small->CalcTextSizeA(fs, FLT_MAX, 0, l4).x;
+            if (w4 > w) w = w4;
+            h += gap + fs;
+        }
+    }
+    if (w < 26 * s) w = 26 * s;                            // "60" and "9" get the same box width
+    ImVec2 a(x0, y0), b(x0 + w + 2 * pad_x, y0 + h + 2 * pad_y);
+    dl->AddRectFilled(a, b, IM_COL32(28, 28, 32, 185), 9 * s);
+    dl->AddRect(a, b, IM_COL32(255, 255, 255, 38), 9 * s, 0, 1.0f * s);
+    float x = x0 + pad_x, y = y0 + pad_y;
+    if (mode == 1) {                                       // the number alone, centred in its box
+        dl->AddText(big, fb, ImVec2(x + (w - nb.x) * 0.5f, y), white, num);
+        return;
+    }
+    dl->AddText(big, fb, ImVec2(x, y), white, num);
+    dl->AddText(small, fs, ImVec2(x + nb.x + 5 * s, y + fb - fs - 2 * s), soft, "FPS");
+    y += fb + gap;
+    dl->AddText(small, fs, ImVec2(x, y), white, l2);
+    y += fs + gap;
+    dl->AddText(small, fs, ImVec2(x, y), soft, l3);
+    if (l4[0]) dl->AddText(small, fs, ImVec2(x, y + fs + gap), soft, l4);
+}
+
+extern "C" void perfhud_layout(float W, float H, float s, ImFont *body, ImFont *small, ImFont *hud_big, ImFont *hud)
 {
     (void)H;
     if (!g_qpf.QuadPart) QueryPerformanceFrequency(&g_qpf);
-    if (hud_mode() != 2) return;
+    int mode = hud_mode();
+    if (mode == 1 || mode == 2) {                         // hidden while a menu is open, like the old counter
+        if (!sw_menu_is_open() && !sw_menu_overlay_open()) perfhud_counter(s, mode, hud_big, hud);
+        return;
+    }
+    if (mode != 3) return;
     if (!InterlockedCompareExchange(&g_sampler, 1, 0)) {
         HANDLE t = CreateThread(NULL, 0, sampler, NULL, 0, NULL);
         if (t) {

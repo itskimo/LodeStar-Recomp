@@ -34,7 +34,7 @@ int  sw_menu_selected(void);
 int  sw_menu_quit_armed(void);             /* "Quit game" pressed once: the next A quits */
 int  sw_menu_take_action(void);            /* present thread: next SW_MENU_ACT_*, then cleared */
 
-/* performance overlay: 0 off, 1 FPS line, 2 detailed panel (ui/sw_perfhud.cpp).  SW_FPS_OVERLAY=0/1/2 at start,
+/* performance overlay: 0 off, 1 the frame rate, 2 compact (fps, ms, worst), 3 detailed panel (ui/sw_perfhud.cpp).  SW_FPS_OVERLAY=0/1/2 at start,
  * else the saved choice; F3 off <-> FPS, F10 cycles all three.  Set saves it (Config/ingame_settings.json). */
 int  sw_menu_fps_counter(void);
 void sw_menu_set_fps_counter(int mode);

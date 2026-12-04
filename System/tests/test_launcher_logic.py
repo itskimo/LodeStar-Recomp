@@ -295,7 +295,7 @@ def test_graphics_env_helpers_2026_11_25():
     assert L.res_scale_env("3x") == {"SW_RES_SCALE": "3"}
     assert L.aniso_env("Original") == {"SW_ANISO": "game"} and L.aniso_env("8x") == {"SW_ANISO": "8"}
     assert L.vsync_env("Fast") == {"SW_VK_PRESENT": "mailbox"}
-    assert L.perf_overlay_level(True) == 1 and L.perf_overlay_level("Detailed") == 2
+    assert L.perf_overlay_level(True) == 1 and L.perf_overlay_level("Detailed") == 3 and L.perf_overlay_level("Compact") == 2
     assert L.picture_env({"upscaler": "Bilinear", "sharpness": "70", "colors": "Rich"}) == \
         {"SW_UPSCALE": "0", "SW_SHARP": "7", "SW_COLORS": "2"}
 
@@ -317,6 +317,9 @@ def test_easy_build_plan():
     assert plan(True, [], "1.0.0", "1.0.0", False, True, False, True) == ["xlate", "shaders"]
     # unknown dump version ('' when main is unreadable) does not force a recompile
     assert plan(True, [], "", "1.0.0", True, True, False, False) == ["shaders"]
+    # no speed profile for the version yet (and one can be made): the compile step makes it, once
+    assert plan(True, [], "1.1.1", "1.0.0", True, True, False, True, make_speed_profile=True) == ["recompile", "speed"]
+    assert plan(True, [], "1.0.0", "1.0.0", True, True, False, True, make_speed_profile=True) == ["speed"]
 
 
 class ImportDumpTests(unittest.TestCase):

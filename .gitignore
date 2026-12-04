@@ -106,7 +106,10 @@ mods.log
 /System/build_work/xlate/*
 !/System/build_work/xlate/src/
 # made from running the game (PGO counters), local benchmark routes (they hold save copies), caches
-/System/Engine/pgo/
+/System/Engine/pgo/*
+# the speed profiles (PGO call counts per game version, no game code) are part of the project: every build uses them
+!/System/Engine/pgo/arceus_*.profdata.gz
+!/System/Engine/pgo/arceus_*.stamp
 /System/bench_routes/
 /System/Build/
 /Developer/

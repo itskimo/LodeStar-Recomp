@@ -20,19 +20,21 @@ Players do not need any of this: the launcher (`LodeStar.exe`) runs the same ste
 The game code must be version 1.0.0 (build id `7FCAD279539DE183...`): the frame-rate, distance and other hooks are
 made for it. The launcher's **Import game files** checks the version.
 
-### PGO (profile-guided optimisation)
+### Speed profile (PGO, profile-guided optimisation)
 
-With `Engine/pgo/arceus.profdata` present, every build uses it (about +14 % fps and far fewer slow frames). After a
-recompile the old profile no longer matches; make a new one:
+Every build uses the speed profile of the game version it builds: `Engine/pgo/arceus_<version>.profdata.gz` (about
++15 % fps and far fewer slow frames). The profiles are part of the project and ship with releases: they hold call
+counts and function names (`sw_fn_<address>`), no game code or data. A build without one prints a note.
 
-    SW_PGO=gen python build_work/build.py                         # instrumented game (slow)
-    set LLVM_PROFILE_FILE=../pgo_raw/pgo_%p.profraw                # then replay routes: Engine/Tools/bench.py ROUTE=bench_routes/...
-    llvm-profdata merge -o Engine/pgo/arceus.profdata build_work/pgo_raw/*.profraw
-    python build_work/build.py                                    # optimised with the profile (SW_PGO=off: without)
+A version without a profile (or after a recompiler change that renames functions) gets one with one command, which
+the launcher runs as part of **Quick build** (once per version, when you have a save in the game world) and as
+**Advanced > Speed profile**:
 
-Check the merged profile before using it (`llvm-profdata show`: hundreds of thousands of functions, a non-zero total
-count). An empty profile builds fine but silently loses the gain. The profile is made from running the game, so it
-is never committed or shipped.
+    python Engine/Tools/make_pgo.py            # instrumented build, a generated route with a copy of your save,
+                                               # merge + check, then the optimised build (30-45 minutes)
+
+It checks the merged profile (an empty one would build fine but lose the gain) and keeps the old one if the new one
+looks wrong. Commit the new `Engine/pgo/arceus_<version>.profdata.gz` and `.stamp` so every user gets it.
 
 ### Build facts
 

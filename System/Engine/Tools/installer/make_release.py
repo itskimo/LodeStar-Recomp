@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -66,7 +67,9 @@ def check(dst: Path) -> None:
     for p in dst.rglob("*"):
         rel = p.relative_to(dst).as_posix()
         fixture = rel.startswith(("System/Engine/Tests/mods_fixture/", "System/Engine/Tests/modbrowser_fixture/"))
-        if p.is_file() and (p.suffix.lower() in FORBIDDEN_EXT or (not fixture and (
+        # the speed profiles (call counts and function names per game version, Engine/Tools/make_pgo.py) ship
+        speed_profile = re.fullmatch(r"System/Engine/pgo/arceus_[0-9.]+\.(profdata\.gz|stamp)", rel) is not None
+        if p.is_file() and not speed_profile and (p.suffix.lower() in FORBIDDEN_EXT or (not fixture and (
                 p.name in FORBIDDEN_NAMES or any(f in "/" + rel for f in FORBIDDEN_PARTS)))):
             bad.append(rel)
     if bad:

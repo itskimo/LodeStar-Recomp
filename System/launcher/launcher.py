@@ -326,7 +326,7 @@ def draw_distance_env(choice) -> dict:
 
 
 SHADOW_CHOICES = ("Original", "2x", "3x", "4x")
-PERF_OVERLAY_CHOICES = ("Off", "FPS", "Detailed")
+PERF_OVERLAY_CHOICES = ("Off", "FPS", "Compact", "Detailed")   # F3 in the game cycles through them
 ANISO_CHOICES = ("Original", "2x", "4x", "8x", "16x")
 VSYNC_CHOICES = ("On", "Fast", "Off")
 RES_SCALE_CHOICES = ("Original", "2x", "3x", "4x")
@@ -423,7 +423,7 @@ def vsync_env(choice) -> dict:
 
 
 def perf_overlay_level(v) -> int:
-    """The performance overlay setting as SW_FPS_OVERLAY's 0 / 1 / 2 (old settings kept a bool: True = FPS)."""
+    """The performance overlay setting as SW_FPS_OVERLAY's 0 / 1 / 2 / 3 (old settings kept a bool: True = FPS)."""
     if isinstance(v, bool):
         return 1 if v else 0
     v = str(v or "")
@@ -928,15 +928,20 @@ def translator_newer_than(gen_marker: Path, source_dir: Path) -> bool:
 EASY_STEP_NAMES = {"recompile": "Translate the game's code (about 10 minutes)",
                    "xlate": "Build the shader translator (about a minute)",
                    "build": "Compile the game (10-20 minutes)",
+                   "speed": "Compile the game with a speed profile (30-45 minutes, once per game version)",
                    "shaders": "Prepare the shaders (a minute or more)"}
 
 
 def easy_build_plan(files_ok: bool, missing_tools: list[str], dump_version: str, built_version: str,
-                    xlate_ok: bool, exe_ok: bool, exe_stale: bool, shaders_ready: bool) -> list[str]:
+                    xlate_ok: bool, exe_ok: bool, exe_stale: bool, shaders_ready: bool,
+                    make_speed_profile: bool = False) -> list[str]:
     """What Easy Build has to do, in order: 'install:<winget key>' for each missing build tool, then
     'recompile' (no generated code, or made from another game version), 'xlate' (shader translator missing),
     'build' (no game, an outdated one, or after a recompile) and 'shaders' (not prepared or outdated, or the
-    translator is rebuilt).  Empty when everything is ready, or when there are no game files to build from."""
+    translator is rebuilt).  Empty when everything is ready, or when there are no game files to build from.
+    make_speed_profile (the game version has no speed profile yet, and one can be made): the compile step is
+    'speed' instead (Engine/Tools/make_pgo.py: makes the profile, then compiles the optimised game), also when the
+    game itself is up to date."""
     if not files_ok:
         return []
     plan = [f"install:{k}" for k in missing_tools]
@@ -944,8 +949,8 @@ def easy_build_plan(files_ok: bool, missing_tools: list[str], dump_version: str,
         plan.append("recompile")
     if not xlate_ok:
         plan.append("xlate")
-    if "recompile" in plan or not exe_ok or exe_stale:
-        plan.append("build")
+    if "recompile" in plan or not exe_ok or exe_stale or make_speed_profile:
+        plan.append("speed" if make_speed_profile else "build")
     if not shaders_ready or "xlate" in plan:
         plan.append("shaders")
     return plan
@@ -1747,6 +1752,8 @@ class LauncherApp:
         self.btn_clean.pack(side="left", padx=6)
         self.btn_xlate = ui.PillButton(f, "Shader translator", self.on_build_xlate, kind="ghost", size="sm")
         self.btn_xlate.pack(side="left")
+        self.btn_speed = ui.PillButton(f, "Speed profile", self.on_speed_profile, kind="ghost", size="sm")
+        self.btn_speed.pack(side="left", padx=(6, 0))
         self.var_fast = tk.BooleanVar(value=self.settings["fast_build"])
         ttk.Checkbutton(b, text="Fast build (unoptimised, the game runs slower)", variable=self.var_fast,
                         command=self._store_settings).pack(anchor="w", pady=(P["sm"], 0))
@@ -2074,7 +2081,8 @@ class LauncherApp:
               "Covers the whole primary monitor. Close it with Alt+F4 or Stop.")
         row(g, "Performance overlay:", lambda p: ttk.Combobox(p, textvariable=local["fps_overlay"],
                                                               values=PERF_OVERLAY_CHOICES, state="readonly", width=10),
-            "FPS: frame rate and frame time in the top-left corner (F3 in the game). Detailed: 1% / 0.1% lows, a "
+            "F3 in the game switches between them. FPS: just the frame rate in the top-left corner. Compact: frame "
+            "rate, frame time and the worst frame. Detailed: 1% / 0.1% lows, a "
             "frame-time graph, CPU and GPU load, the busiest thread, memory, new shaders and what limits the frame "
             "rate (F10 in the game cycles Off, FPS, Detailed).")
         row(g, "Frame rate:", lambda p: ttk.Combobox(p, textvariable=local["fps"], values=FPS_CHOICES,
@@ -2824,7 +2832,59 @@ class LauncherApp:
         missing = [r["fix"] for r in (self.pc_rows or []) if not r["ok"] and r["fix"]]
         shaders = shader_prep.cache_status(self._shader_dir(), shader_prep.translator_id(self.xlate_dll),
                                            self.gpu_key)["state"] == "ready"
-        return easy_build_plan(files_ok, missing, dump, built, self.xlate_dll.is_file(), exe_ok, stale, shaders)
+        target = dump if dump in SUPPORTED_VERSIONS else built
+        prof = self._speed_profile(target)
+        if exe_ok and prof.is_file() and prof.stat().st_mtime > self.exe.stat().st_mtime:
+            stale = True                                  # a new speed profile (an update): compile with it
+        return easy_build_plan(files_ok, missing, dump, built, self.xlate_dll.is_file(), exe_ok, stale, shaders,
+                               make_speed_profile=bool(target) and self._profile_outdated(prof, target, built)
+                               and self._can_make_profile())
+
+    def _profile_outdated(self, prof: Path, target: str, built: str) -> bool:
+        """No speed profile for the version, or (for the code that is translated now) its stamp says it was made
+        from other generated code (a recompiler update): make it again."""
+        if not prof.is_file():
+            return True
+        if target != built:
+            return False                                  # judged after the recompile
+        stamp = prof.parent / prof.name.replace(".profdata.gz", ".stamp")
+        try:
+            want = stamp.read_text(encoding="utf-8").strip()
+        except OSError:
+            return False                                  # a profile without a stamp is kept
+        import hashlib
+        try:
+            have = hashlib.sha256((self.work / "gen" / "program.json").read_bytes()).hexdigest()[:16]
+        except OSError:
+            return False
+        return want != have
+
+    def _speed_profile(self, version: str) -> Path:
+        """The speed profile (PGO) of a game version: Engine/pgo/arceus_<version>.profdata (build.py uses it)."""
+        return self.root_dir / SYSTEM_DIR / "Engine" / "pgo" / f"arceus_{version or 'unknown'}.profdata.gz"
+
+    def _can_make_profile(self) -> bool:
+        """A speed profile can be made here: LLVM is installed and there is a save in the game world."""
+        llvm = Path(r"C:\Program Files\LLVM\bin")
+        return ((llvm / "clang-cl.exe").is_file() and (llvm / "llvm-profdata.exe").is_file() and
+                (self.out_dir / "save" / "main").is_file())
+
+    def on_speed_profile(self) -> None:
+        """Advanced: make the speed profile for the game version that is built, then compile with it."""
+        if not (self.work / "gen" / "program.json").is_file():
+            messagebox.showinfo("Speed profile", "Translate the game first (Recompile).")
+            return
+        if not self._can_make_profile():
+            messagebox.showinfo("Speed profile", "A speed profile needs LLVM (Build tools) and a save in the game "
+                                "world: play until you can save, then try again.")
+            return
+        self._start_speed_profile()
+
+    def _start_speed_profile(self) -> None:
+        romfs = _resolve_romfs()
+        self._start("pgo", [sys.executable, "-u", str(self.root_dir / SYSTEM_DIR / "Engine" / "Tools" / "make_pgo.py")],
+                    env_extra={"SW_ROMFS": str(romfs)} if romfs else {},
+                    title="Making the speed profile and compiling the game")
 
     def _refresh_easy(self, files_ok: bool) -> None:
         """Quick build: one line saying what is left (the Build window shows the steps)."""
@@ -2864,7 +2924,7 @@ class LauncherApp:
     def _set_buttons(self) -> None:
         busy = self.task is not None
         state = "disabled" if busy else "normal"
-        for b in (self.btn_recompile, self.btn_build, self.btn_clean, self.btn_xlate):
+        for b in (self.btn_recompile, self.btn_build, self.btn_clean, self.btn_xlate, self.btn_speed):
             b.configure(state=state)
         # the Build window can always be opened, also to watch a running build; not while another job runs
         self.btn_easy.configure(state="disabled" if busy and not self._easy_running else "normal")
@@ -3202,6 +3262,8 @@ class LauncherApp:
                 self.on_build_xlate()
             elif key == "build":
                 self._build(fast=False)                   # Easy Build always makes the fast-running game
+            elif key == "speed":
+                self._start_speed_profile()
             elif key == "shaders":
                 self.on_shaders()
             if self.task is None and self._easy_running:  # the step could not start (its error is in the log)
@@ -3405,6 +3467,16 @@ class LauncherApp:
         if not ok:
             more = "\n\nImport a complete dump with 'Import game files' (Game files card)." if dest else ""
             messagebox.showerror("Game files incomplete", "RomFS: " + text + more)
+            return
+        dump, built = self._dump_version(), built_game_version(self.work / "gen")[0]
+        if dump and built and dump != built:
+            # the built game's code must match the game files: 1.0.0 code on 1.1.1 data (or the other way) starts
+            # but runs half broken
+            if messagebox.askyesno(
+                    "Game version changed",
+                    f"Your game files are version {dump}, but the built game is {built}. They have to match, or the "
+                    f"game runs with errors.\n\nBuild the game for {dump} now? (about 15 minutes)"):
+                self.on_easy_build()
             return
         self._store_settings()
         args, env = self._run_args()

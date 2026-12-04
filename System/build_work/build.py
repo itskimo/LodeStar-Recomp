@@ -51,6 +51,48 @@ import swrecomp.pipeline.build as build_mod  # noqa: E402
 from swrecomp.errors import SwRecompError  # noqa: E402
 
 WORK = PROJECT_ROOT / "build_work"
+PGO_DIR = PROJECT_ROOT / "Engine" / "pgo"
+GAME_BUILDS = {"7fcad279": "1.0.0", "aee8f150": "1.1.1"}   # main module build id -> game version
+
+
+def game_version_of(gen_dir: Path) -> str:
+    """The game version the generated code was made from ('' when unknown)."""
+    import json
+    try:
+        prog = json.loads((gen_dir / "program.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    for m in prog.get("modules", []):
+        if m.get("name") == "main":
+            return GAME_BUILDS.get(str(m.get("module_id", ""))[:8].lower(), "")
+    return ""
+
+
+def gen_stamp(gen_dir: Path) -> str:
+    """Which generated code a speed profile was made from: a hash of gen/program.json (it changes when the
+    recompiler's output does).  Engine/pgo/arceus_<version>.stamp holds it; the launcher remakes a profile whose
+    stamp no longer matches."""
+    import hashlib as _h
+    try:
+        return _h.sha256((gen_dir / "program.json").read_bytes()).hexdigest()[:16]
+    except OSError:
+        return ""
+
+
+def pgo_profile_for(gen_dir: Path) -> Path:
+    """The speed profile (PGO) for the game version in gen/: Engine/pgo/arceus_<version>.profdata.  A profile only
+    fits the code of its own version, so another version builds without one (Engine/Tools/make_pgo.py makes it)."""
+    ver = game_version_of(gen_dir)
+    if not ver:
+        return PGO_DIR / "none.profdata"
+    packed = PGO_DIR / f"arceus_{ver}.profdata.gz"        # the project keeps it compressed (about 3 MB)
+    out = WORK / "pgo" / f"arceus_{ver}.profdata"
+    if packed.is_file() and (not out.is_file() or out.stat().st_mtime < packed.stat().st_mtime):
+        import gzip
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(packed, "rb") as src, open(out, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+    return out
 GEN_DIR = WORK / "gen"
 IMAGES_SRC = WORK / "images"
 RUNTIME_DIR = PROJECT_ROOT / "Engine" / "Runtime"
@@ -256,7 +298,7 @@ def main() -> int:
     # llvm-profdata into Engine/pgo/arceus.profdata.  SW_PGO=use (default when that file exists): the chunks are
     # optimised with it (counters and function names only, no game code).  SW_PGO=off: no profile.
     pgo_mode = os.environ.get("SW_PGO", "").strip().lower()
-    pgo_file = Path(os.environ.get("SW_PGO_FILE", str(PROJECT_ROOT / "Engine" / "pgo" / "arceus.profdata")))
+    pgo_file = Path(os.environ.get("SW_PGO_FILE", "") or pgo_profile_for(GEN_DIR))
     pgo_lib = None
     if chunk_cc and pgo_mode == "gen":
         chunk_cc_flags.append("-fprofile-instr-generate")
@@ -272,6 +314,9 @@ def main() -> int:
         # the profile's content is part of every chunk's stamp: a new profile rebuilds the chunks
         chunk_cc_flags.append("-DSW_PGO_ID=" + hashlib.sha256(pgo_file.read_bytes()).hexdigest()[:16])
         print(f"PGO: chunks optimised with {pgo_file}")
+    elif chunk_cc and pgo_mode in ("", "use"):
+        print(f"note: no speed profile for this game version ({pgo_file.name}): the game runs about 15 % slower; "
+              "Engine/Tools/make_pgo.py (the launcher's 'Speed profile') makes one")
     # SW_LTO=thin (2026-11-25): ThinLTO over the chunks - small game functions in other chunks can be inlined into
     # their callers (each chunk alone never sees them).  The chunks become LLVM bitcode, so the exe is linked by
     # lld-link (MSVC's link cannot read it); the runtime stays MSVC.  The LTO cache (build_work/lto_cache) keeps

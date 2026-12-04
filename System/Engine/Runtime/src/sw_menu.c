@@ -84,7 +84,7 @@ static void change_locked(int item, int dir)
         break;
     }
     case SW_MENU_COUNTER:
-        sw_menu_set_fps_counter(sw_menu_fps_counter() ? 0 : 1);
+        sw_menu_set_fps_counter((sw_menu_fps_counter() + (dir < 0 ? 3 : 1)) % 4);
         break;
     case SW_MENU_FULLSCREEN:
         InterlockedExchange(&g_action, SW_MENU_ACT_FULLSCREEN);
@@ -231,10 +231,10 @@ int sw_menu_take_action(void) { return (int)InterlockedExchange(&g_action, SW_ME
 
 int sw_menu_fps_counter(void)
 {
-    if (g_counter < 0) {   /* SW_FPS_OVERLAY=0/1/2 (the launcher), else the in-game menu's last choice */
+    if (g_counter < 0) {   /* SW_FPS_OVERLAY=0/1/2/3 (the launcher), else the in-game menu's last choice */
         const char *e = getenv("SW_FPS_OVERLAY");
         int v = e && *e ? atoi(e) : sw_ingame_get("perf_overlay");
-        InterlockedCompareExchange(&g_counter, v < 0 ? 0 : v > 2 ? 2 : v, -1);
+        InterlockedCompareExchange(&g_counter, v < 0 ? 0 : v > 3 ? 3 : v, -1);
     }
     return (int)g_counter;
 }
@@ -253,7 +253,7 @@ void sw_menu_overlay_set(int open)
 
 void sw_menu_set_fps_counter(int mode)
 {
-    mode = mode < 0 ? 0 : mode > 2 ? 2 : mode;
+    mode = mode < 0 ? 0 : mode > 3 ? 3 : mode;
     InterlockedExchange(&g_counter, mode);
     sw_ingame_set("perf_overlay", mode);   /* kept for the next start; the launcher takes it over */
 }

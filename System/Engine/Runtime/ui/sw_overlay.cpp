@@ -27,7 +27,7 @@
 #include "sw_mods.h"
 #include "sw_browser_ui.h"
 
-extern "C" void perfhud_layout(float W, float H, float s, ImFont *body, ImFont *small);   // sw_perfhud.cpp
+extern "C" void perfhud_layout(float W, float H, float s, ImFont *body, ImFont *small, ImFont *hud_big, ImFont *hud);   // sw_perfhud.cpp
 extern "C" void vk_queue_lock(void);
 extern "C" void vk_queue_unlock(void);
 
@@ -158,11 +158,13 @@ static void pad_events(ImGuiIO &io, int reset)
 
 // ---- ImGui + Vulkan back end
 static int g_ctx, g_vk, g_failed, g_was_open, g_have;   // g_have: ovl_frame laid out something to draw
+extern "C" int ovl_failed(void) { return g_failed; }   // gfx/vk/sw_menu_vk.c: draw its pixel counter instead
 static VkFormat g_fmt;
 static float g_font_scale, g_style_scale;
 static ImGuiStyle g_base;
 static ImFont *g_font_title;
 static ImFont *g_font_serif_big, *g_font_serif, *g_font_small;   // the game menu (Palatino / Segoe UI from Windows)
+static ImFont *g_font_hud_big, *g_font_hud;   // the frame-rate counter (Bahnschrift from Windows, else Segoe UI)
 static LARGE_INTEGER g_qpf, g_last;
 
 // Dark fantasy: near-black panels, gold / amber accents, thin borders.
@@ -258,6 +260,13 @@ static int fonts_up(float scale)
         g_font_serif = serif ? fa->AddFontFromFileTTF(q, 26.0f * scale, &fc, ranges) : g_font_title;
         snprintf(q, sizeof q, "%s\\Fonts\\segoeui.ttf", win);
         g_font_small = GetFileAttributesA(q) != INVALID_FILE_ATTRIBUTES ? fa->AddFontFromFileTTF(q, 18.0f * scale, &fc, ranges) : NULL;
+    }
+    {   // the frame-rate counter: Bahnschrift (Windows 10 and later), Segoe UI Bold / Segoe UI before that
+        char q[MAX_PATH + 32];
+        snprintf(q, sizeof q, "%s\Fonts\bahnschrift.ttf", win);
+        int bahn = GetFileAttributesA(q) != INVALID_FILE_ATTRIBUTES;
+        g_font_hud_big = bahn ? fa->AddFontFromFileTTF(q, 30.0f * scale, &fc, ranges) : g_font_title;
+        g_font_hud = bahn ? fa->AddFontFromFileTTF(q, 17.0f * scale, &fc, ranges) : g_font_small;
     }
     vk_queue_lock();                                    // the upload submits on the queue and waits for it
     int ok = ImGui_ImplVulkan_CreateFontsTexture();
@@ -582,7 +591,7 @@ static void value_text(const Row &r, char *buf, size_t n)
         else snprintf(buf, n, "%dx", lv);
         break;
     }
-    case R_COUNTER: { static const char *k[3] = {"Off", "FPS", "Detailed"}; snprintf(buf, n, "%s", k[sw_menu_fps_counter() % 3]); break; }
+    case R_COUNTER: { static const char *k[4] = {"Off", "FPS", "Compact", "Detailed"}; snprintf(buf, n, "%s", k[sw_menu_fps_counter() & 3]); break; }
     case R_FULLSCREEN: snprintf(buf, n, "%s", sw_menu_fullscreen_state() ? "On" : "Off"); break;
     case R_VOLUME: snprintf(buf, n, "%d%%", sw_audio_volume()); break;
     case R_SOUND: snprintf(buf, n, "%s", sw_audio_volume() > 0 ? "On" : "Off"); break;
@@ -645,7 +654,7 @@ static void change(const Row &r, int dir)       // left / right
         break;
     }
     case R_COUNTER:
-        sw_menu_set_fps_counter((sw_menu_fps_counter() + (dir < 0 ? 2 : 1)) % 3);
+        sw_menu_set_fps_counter((sw_menu_fps_counter() + (dir < 0 ? 3 : 1)) % 4);
         break;
     case R_FULLSCREEN: case R_SOUND: break;   // toggles: A or click (left / right too)
     default: return;
@@ -957,7 +966,7 @@ extern "C" int ovl_frame(const MenuTarget *t)
         if (r) gm::g_row[gm::g_tab] = atoi(r);
     }
     int open = sw_menu_overlay_open();
-    int hud = sw_menu_fps_counter() == 2;               // the detailed performance overlay (sw_perfhud.cpp)
+    int hud = sw_menu_fps_counter() != 0;               // the performance overlay, every mode (sw_perfhud.cpp)
     g_have = 0;
     if (!open) g_was_open = 0;
     if (!open && !hud) return 0;                        // closed: nothing to lay out or draw
@@ -1028,7 +1037,8 @@ extern "C" int ovl_frame(const MenuTarget *t)
     }
     if (hud) {
         ImFont *body = ImGui::GetFont();
-        perfhud_layout((float)t->width, (float)t->height, scale, body, g_font_small ? g_font_small : body);
+        perfhud_layout((float)t->width, (float)t->height, scale, body, g_font_small ? g_font_small : body,
+                       g_font_hud_big ? g_font_hud_big : body, g_font_hud ? g_font_hud : body);
     }
     ImGui::Render();
     g_have = ImGui::GetDrawData()->TotalVtxCount > 0;
