@@ -58,7 +58,7 @@ is never committed or shipped.
     Engine/Runtime/src/            runtime: loader, guest threads, kernel calls, services, input, RomFS, saves,
                                    mods, hooks (frame rate, distances), in-game menu
     Engine/Runtime/gfx/            NVN front end + Vulkan back end (ported from totk-pc-recomp, see
-                                   THIRD_PARTY_NOTICES.md; edit Engine/Tools/port_gfx.py + gfx_patches, not the files)
+                                   docs/THIRD_PARTY_NOTICES.md; edit Engine/Tools/port_gfx.py + gfx_patches, not the files)
     Engine/Runtime/ui/             in-game overlay, performance overlay, mod browser (mb_*.cpp, also mb_cli.exe)
     Engine/Tools/                  dev tools (below)
     Engine/Tests/, tests/          unit tests

@@ -78,3 +78,8 @@ Details, build switches and tools: [docs/DEVELOPING.md](docs/DEVELOPING.md).
 - Requests or links for game files, dumps or keys are removed, and the people who post them are blocked.
 - Rights holders: if you have a concern about this project, open an issue or contact the owner through GitHub, and it
   will be answered promptly.
+
+## License
+
+LodeStar is MIT licensed (`LICENSE`). It uses code from other open-source projects; their credits and licenses
+are in [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md).
