@@ -76,7 +76,7 @@ def check(dst: Path) -> None:
 
 
 GH = Path(r"C:\Program Files\GitHub CLI\gh.exe")
-REPO = "marcelkimo778-afk/LodeStar-Recomp"
+REPO = "itskimo/LodeStar-Recomp"
 
 
 def git(*args, cwd=PROJECT, check=True) -> str:
