@@ -3387,6 +3387,7 @@ class LauncherApp:
                                    "everything? This takes much longer than a normal build."):
             return
         shutil.rmtree(self.out_dir / "obj", ignore_errors=True)
+        shutil.rmtree(self.work / "lto_cache", ignore_errors=True)   # ThinLTO's link cache
         self.on_build()
 
     def _run_args(self) -> tuple[list[str], dict]:

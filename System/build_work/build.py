@@ -321,13 +321,17 @@ def main() -> int:
     # their callers (each chunk alone never sees them).  The chunks become LLVM bitcode, so the exe is linked by
     # lld-link (MSVC's link cannot read it); the runtime stays MSVC.  The LTO cache (build_work/lto_cache) keeps
     # unchanged modules between links.
-    lto_mode = os.environ.get("SW_LTO", "").strip().lower()
+    # On by default since 2026-12-04 (village route 84 -> 96 fps with the speed profile, a 10-minute run clean);
+    # SW_LTO=off builds without it.  The counting build (SW_PGO=gen) needs no LTO.
+    lto_mode = os.environ.get("SW_LTO", "thin").strip().lower()
+    if lto_mode in ("off", "0", "no") or pgo_mode == "gen":
+        lto_mode = ""
     lld_link = Path(chunk_cc).parent / "lld-link.exe" if chunk_cc else None
     if lto_mode == "thin" and lld_link and lld_link.is_file():
         chunk_cc_flags.append("-flto=thin")
         print(f"ThinLTO: chunks as bitcode, linked by {lld_link}")
     else:
-        if lto_mode:
+        if os.environ.get("SW_LTO", "").strip().lower() == "thin":
             print("note: SW_LTO needs clang chunks and lld-link.exe; building without LTO")
         lto_mode = ""
     # Engine/Runtime/src/sw_build_cfg.h tells the runtime (always MSVC) what the chunks need: with AVX2 chunks it
@@ -587,7 +591,8 @@ def main() -> int:
         if lto_mode:
             (WORK / "lto_cache").mkdir(exist_ok=True)
             cmd = [str(lld_link), "/nologo", "@" + str(rsp), "/OUT:" + str(exe), *[a for a in libs if a != "/link"],
-                   "/opt:lldltojobs=all", "/lldltocache:" + str(WORK / "lto_cache")]
+                   "/opt:lldltojobs=all", "/lldltocache:" + str(WORK / "lto_cache"),
+                   "/lldltocachepolicy:cache_size_bytes=3g:prune_after=168h"]
     else:
         cmd = tool.link_cmd(objects, exe)
     result = run(cmd, tool.env)

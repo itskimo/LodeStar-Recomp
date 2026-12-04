@@ -12,7 +12,7 @@ Players do not need any of this: the launcher (`LodeStar.exe`) runs the same ste
     python build_work/build.py
     #   SW_JOBS=10 SW_BIG_JOBS=1   gentler on a PC in use (builds run at idle priority)
     #   SW_OPT=/Od                 faster build, slower exe
-    #   SW_LTO=thin                ThinLTO over the chunks (experimental: crashed once in testing, off by default)
+    #   SW_LTO=off                 no ThinLTO over the chunks (on by default: about +14 % fps; cache in build_work/lto_cache)
 
     # 3. Run (from build_work/out: the exe loads images/*.bin next to itself)
     cd build_work/out && "./LodeStar Game.exe" --real-start --max-dispatch 0
