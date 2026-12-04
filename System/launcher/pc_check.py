@@ -13,7 +13,8 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 WINGET = {
     "msvc": ["Microsoft.VisualStudio.BuildTools", "--override",
-             "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"],
+             "--quiet --wait --norestart --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 "
+             "--add Microsoft.VisualStudio.Component.Windows11SDK.26100"],   # the compiler and the Windows SDK only
     "llvm": ["LLVM.LLVM"],
     "dotnet": ["Microsoft.DotNet.Runtime.10"],
     "vulkan": ["KhronosGroup.VulkanSDK"],
@@ -45,8 +46,10 @@ def check_pc(system_dir: Path) -> list[dict]:
         msvc = b.find_toolchain().name == "msvc"
     except Exception:
         msvc = False
-    rows.append({"key": "msvc", "name": "Visual Studio Build Tools (C++)", "ok": msvc,
-                 "detail": "compiles the game (about 3 GB download)", "fix": "msvc"})
+    # Microsoft's C++ compiler (packaged as "Visual Studio Build Tools"): command-line tools only, no Visual Studio app
+    rows.append({"key": "msvc", "name": "C++ compiler (Microsoft)", "ok": msvc,
+                 "detail": "builds the game in the background - no app or editor, a one-time download",
+                 "fix": "msvc"})
     llvm = Path(r"C:\Program Files\LLVM\bin\clang-cl.exe").is_file()
     rows.append({"key": "llvm", "name": "LLVM / clang", "ok": llvm, "detail": "makes the game fast", "fix": "llvm"})
     dotnet = False

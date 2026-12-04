@@ -30,7 +30,7 @@ New here? The illustrated walkthrough is in **[docs/TUTORIAL.md](docs/TUTORIAL.m
 ### Requirements
 
 - Windows 10/11 x64, a graphics card with Vulkan 1.3, a CPU with AVX2 (Intel Haswell / AMD Ryzen or newer).
-- For the one-time build: Visual Studio Build Tools (C++), LLVM/clang, the .NET runtime, Python 3. The installer
+- For the one-time build: Microsoft's C++ compiler (command-line tools only, not the Visual Studio app), LLVM/clang, the .NET runtime, Python 3. The installer
   checks these and helps you install what is missing.
 - About 20 GB free disk space (your dump + the build).
 

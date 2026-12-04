@@ -110,8 +110,8 @@ The last installer page asks:
 |---|---|
 | **Controller** | Plug it in (Xbox and most PC pads). *Set up the controller* lets you test and remap every button; keyboard and mouse work too. |
 | **Settings** | Already filled in for your PC (processor, memory, graphics card). Choose where the extra quality goes: **Graphics card** (sharper picture), **Balanced**, or **Processor** (more people and Pokémon loaded far away). |
-| **Game files** | *Import game files* → pick your `Arceus dump\` folder. LodeStar checks both folders and the version, then copies them into its `Game\` folder. |
-| **Build** | *Build now*. Missing build tools (Visual Studio C++, LLVM, .NET, Vulkan SDK) are installed first - Windows may ask for permission. Then one progress bar for everything: |
+| **Game files** | *Import game files* → pick your `Arceus dump\` folder. LodeStar checks both folders and the version, then asks: use them where they are (nothing copied) or copy them into its `Game\` folder. |
+| **Build** | *Build now*. Missing build tools (Microsoft's C++ compiler - no app, it runs in the background -, LLVM, .NET, Vulkan SDK) are installed first - Windows may ask for permission. Then one progress bar for everything: |
 
 ```text
   Step 3 of 3: Compiling
