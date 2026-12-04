@@ -45,6 +45,26 @@ def test_switch_info(tmp_path):
     assert up.is_dev_checkout(tmp_path)
 
 
+def test_remove_built_game(tmp_path):
+    out = tmp_path / "System" / "build_work" / "out"
+    for p in ("LodeStar Game.exe", "obj/a.obj", "save/main", "logs/run.log"):
+        (out / p).parent.mkdir(parents=True, exist_ok=True)
+        (out / p).write_text("x")
+    gen = tmp_path / "System" / "build_work" / "gen"
+    gen.mkdir()
+    (gen / "sw_chunk_0001.c").write_text("x")
+    (tmp_path / "Game" / "exefs").mkdir(parents=True)
+    (tmp_path / "Game" / "exefs" / "main").write_text("dump")
+    assert up.remove_built_game(tmp_path, "launcher") == []
+    assert (out / "LodeStar Game.exe").exists()
+    assert sorted(up.remove_built_game(tmp_path, "rebuild")) == ["System/build_work/out/LodeStar Game.exe",
+                                                                 "System/build_work/out/obj"]
+    assert gen.exists()                                               # a rebuild keeps the translated code
+    assert up.remove_built_game(tmp_path, "recompile") == ["System/build_work/gen"]
+    assert (out / "save" / "main").exists() and (out / "logs" / "run.log").exists()
+    assert (tmp_path / "Game" / "exefs" / "main").read_text() == "dump"   # never the player's game files
+
+
 def test_protected_and_apply(tmp_path):
     for p in ("Game/exefs/main", "Mods/x.txt", "Settings/launcher.json", "System/build_work/out/save/main",
               "System/build_work/gen/sw_chunk_0001.c"):

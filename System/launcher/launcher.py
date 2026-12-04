@@ -2122,9 +2122,12 @@ class LauncherApp:
             rels[:] = got
             for r in got:
                 same = updater.vtuple(r["version"]) == updater.vtuple(cur_ver)
+                kind = updater.switch_kind(r["version"], cur_ver, got)
+                needs = needs_text[kind]
+                if kind != "launcher" and updater.newer(cur_ver, r["version"]):
+                    needs = "Game deleted, " + needs[0].lower() + needs[1:]     # a rollback across a game change
                 rel_tv.insert("", "end", iid=r["version"], values=(
-                    r["version"] + ("  (installed)" if same else ""), r["date"],
-                    "-" if same else needs_text[updater.switch_kind(r["version"], cur_ver, got)]))
+                    r["version"] + ("  (installed)" if same else ""), r["date"], "-" if same else needs))
             rel_info.configure(text=f"GitHub could not be reached: {err}" if err else
                                "No releases yet." if not got else
                                "This is the developer copy (a git checkout): switch versions with git here - "
@@ -2153,13 +2156,20 @@ class LauncherApp:
                     "rebuild": "The game runtime differs: afterwards the game is rebuilt (a few minutes).",
                     "recompile": "The recompiler differs: afterwards the game's code is translated again and "
                                  "rebuilt (10-30 minutes)."}[info["kind"]]
+            game_changed = info["rollback"] and info["kind"] != "launcher"
+            if game_changed:                                 # updater.remove_built_game
+                what = ("The game changed between these versions, so your built game (LodeStar Game.exe and its "
+                        "compiled files" + (", and the translated code" if info["kind"] == "recompile" else "")
+                        + ") is deleted and built again with the older version"
+                        + (" (10-30 minutes)." if info["kind"] == "recompile" else " (a few minutes)."))
+            kept = ("Your game files, mods, settings and saves are kept." if game_changed else
+                    "Your game files, mods, settings, saves and built game are kept.")
             verb = "Roll back" if info["rollback"] else "Install"
             back = ("\n\nThe older launcher will offer the newest version again at start; just ignore it, or turn "
                     "off 'Check for updates at start' (Launcher tab)." if info["rollback"] else "")
             if not messagebox.askyesno(f"{verb}: LodeStar {r['version']}",
-                                       f"LodeStar {info['current']} -> {r['version']}\n\n{what}\n\nYour game files, "
-                                       "mods, settings, saves and built game are kept. The launcher closes and "
-                                       "starts again." + back, parent=win):
+                                       f"LodeStar {info['current']} -> {r['version']}\n\n{what}\n\n{kept} The "
+                                       "launcher closes and starts again." + back, parent=win):
                 return
             close()
             self._download_and_apply(info)
@@ -3163,6 +3173,9 @@ class LauncherApp:
             return
         kind = d.get("kind", "launcher")
         self.log(f"[update] updated to {d.get('version')} ({d.get('files', '?')} files)", "system")
+        if d.get("removed"):                                      # a rollback across a game change
+            self.log(f"[update] the built game was from the newer version and was deleted: {', '.join(d['removed'])}",
+                     "system")
         if kind == "launcher" or not game_files_check(self.root_dir)[0]:
             return                                                # nothing to build, or no game files to build from
         steps = []

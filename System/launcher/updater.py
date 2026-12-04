@@ -213,6 +213,33 @@ def apply_files(zip_path: Path, root: Path) -> int:
     return n
 
 
+def remove_built_game(root: Path, kind: str) -> list[str]:
+    """After a rollback across a release that changed the game (kind rebuild / recompile, switch_kind): the built
+    game belongs to the newer version, so it is deleted and built again - the game itself and its compiled objects,
+    for recompile also the translated code.  Never the player's game files (Game/), saves (out/save) or logs.
+    Returns what was deleted (paths relative to root)."""
+    if kind not in ("rebuild", "recompile"):
+        return []
+    work = Path(root) / "System" / "build_work"
+    out = work / "out"
+    targets = [out / "LodeStar Game.exe", out / ("Pokemon" + " Arceus.exe"), out / "sw_app", out / "obj"]
+    if kind == "recompile":
+        targets.append(work / "gen")
+    gone = []
+    for p in targets:
+        try:
+            if p.is_dir():
+                shutil.rmtree(p)
+            elif p.is_file():
+                p.unlink()
+            else:
+                continue
+            gone.append(p.relative_to(root).as_posix())
+        except OSError:
+            pass                                            # in use: the rebuild replaces it anyway
+    return gone
+
+
 def start_apply(zip_path: Path, info: dict, root: Path | None = None) -> None:
     """Hand over to a helper process that waits for this launcher to close, then applies the update and restarts
     LodeStar.  The helper is a copy of this file in the temp folder (the original is replaced by the update)."""
@@ -223,7 +250,8 @@ def start_apply(zip_path: Path, info: dict, root: Path | None = None) -> None:
     pyw = py.replace("python.exe", "pythonw.exe")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
     subprocess.Popen([pyw if Path(pyw).is_file() else py, str(helper), "--apply", str(zip_path), str(root),
-                      str(os.getpid()), info["kind"], info["version"]], creationflags=flags, close_fds=True)
+                      str(os.getpid()), info["kind"], info["version"], "rollback" if info.get("rollback") else ""],
+                     creationflags=flags, close_fds=True)
 
 
 def _wait_pid(pid: int, timeout: float = 60) -> None:
@@ -236,17 +264,20 @@ def _wait_pid(pid: int, timeout: float = 60) -> None:
         ctypes.windll.kernel32.CloseHandle(h)
 
 
-def _helper(zip_path: str, root: str, pid: str, kind: str, version: str) -> int:
+def _helper(zip_path: str, root: str, pid: str, kind: str, version: str, mode: str = "") -> int:
     _wait_pid(int(pid))
     time.sleep(1.0)
     r = Path(root)
     log = r / "Settings" / "update.log"
     try:
         n = apply_files(Path(zip_path), r)
+        removed = remove_built_game(r, kind) if mode == "rollback" else []
         (r / "Settings").mkdir(exist_ok=True)
         (r / "Settings" / "pending_update.json").write_text(
-            json.dumps({"version": version, "kind": kind, "files": n, "at": time.time()}), encoding="utf-8")
-        log.write_text(f"updated to {version} ({kind}), {n} files\n", encoding="utf-8")
+            json.dumps({"version": version, "kind": kind, "files": n, "removed": removed, "at": time.time()}),
+            encoding="utf-8")
+        log.write_text(f"{'rolled back' if mode == 'rollback' else 'updated'} to {version} ({kind}), {n} files"
+                       + (f"; built game deleted: {', '.join(removed)}" if removed else "") + "\n", encoding="utf-8")
     except Exception as e:   # the old install stays usable: nothing protected was touched
         log.write_text(f"update to {version} failed: {e}\n", encoding="utf-8")
     try:
@@ -260,4 +291,4 @@ def _helper(zip_path: str, root: str, pid: str, kind: str, version: str) -> int:
 
 
 if __name__ == "__main__" and len(sys.argv) >= 7 and sys.argv[1] == "--apply":
-    sys.exit(_helper(*sys.argv[2:7]))
+    sys.exit(_helper(*sys.argv[2:8]))
