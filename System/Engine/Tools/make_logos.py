@@ -95,21 +95,25 @@ def save(img: Image.Image, png: Path, ico: Path) -> None:
 
 
 # the Overview tiles' symbols (launcher.py) as window icons of the windows they open, per launcher theme
-GLYPHS = {"saves": "\U0001F4BE", "controls": "\U0001F3AE", "options": "\u2699", "history": "\U0001F558"}
+GLYPHS = {"saves": "\U0001F4BE", "controls": "\U0001F3AE", "options": "\u2699", "history": "\U0001F558",
+          "build": "\U0001F528"}   # build: the Build tab's button and the Build window (a hammer)
 THEME_COLOURS = {   # (tile, edge, glyph) = ui_kit canvas, hairline, primary of each theme
     "paper": ("#fbf6ea", "#d5c299", "#2b4470"),
     "dark": ("#22252c", "#30343d", "#2f8cff"),
 }
 
 
-def glyph_icons() -> None:
-    """launcher/assets/icons/<name>_<theme>.ico: the tile symbol in the theme's accent on a rounded tile."""
+def glyph_icons(names=None) -> None:
+    """launcher/assets/icons/<name>_<theme>.ico: the tile symbol in the theme's accent on a rounded tile, and
+    <name>_<theme>.png (96 px) for the launcher to show in its window (Build tab).  names: only these."""
     from PIL import ImageFont
     fonts = Path(r"C:\Windows\Fonts")
     out = ROOT / "launcher" / "assets" / "icons"
     out.mkdir(parents=True, exist_ok=True)
     N = 512
     for name, ch in GLYPHS.items():
+        if names and name not in names:
+            continue
         for theme, (tile, edge, ink) in THEME_COLOURS.items():
             img = Image.new("RGBA", (N, N), (0, 0, 0, 0))
             d = ImageDraw.Draw(img)
@@ -124,6 +128,8 @@ def glyph_icons() -> None:
                     font = None
             d.text((N / 2, N / 2 + 6), ch, font=font, fill=hexc(ink), anchor="mm")   # single colour, like the tile
             img.save(out / f"{name}_{theme}.ico", sizes=[(s, s) for s in (16, 20, 24, 32, 40, 48, 64, 128, 256)])
+            if name == "build":                       # shown in the launcher itself, not only as a window icon
+                img.resize((96, 96), Image.LANCZOS).save(out / f"{name}_{theme}.png")
             if theme == "paper":
                 img.resize((128, 128), Image.LANCZOS).save(out / f"{name}_preview.png")
     print("wrote", out)
@@ -144,4 +150,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    if sys.argv[1:2] == ["--icons"]:          # only some window icons, e.g.  make_logos.py --icons build
+        glyph_icons(sys.argv[2:] or None)
+    else:
+        main()

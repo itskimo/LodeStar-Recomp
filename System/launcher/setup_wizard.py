@@ -23,6 +23,7 @@ from tkinter import filedialog, messagebox
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import launcher as L  # noqa: E402  (paths, dump checks, settings, build progress, Task)
 import pc_advice  # noqa: E402
+import pc_check  # noqa: E402
 import ui_kit as ui  # noqa: E402
 
 ROOT = L._project_root()
@@ -30,59 +31,13 @@ SYSTEM = ROOT / L.SYSTEM_DIR
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 STEPS = ("Controller", "Settings", "Game files", "Build", "Done")
 
-# ---- what the build needs, and how winget installs it -------------------------------------------------------------
-WINGET = {
-    "msvc": ["Microsoft.VisualStudio.BuildTools", "--override",
-             "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"],
-    "llvm": ["LLVM.LLVM"],
-    "dotnet": ["Microsoft.DotNet.Runtime.10"],
-    "vulkan": ["KhronosGroup.VulkanSDK"],
-}
-
-
-def has_avx2() -> bool:
-    try:
-        return bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(40))   # PF_AVX2_INSTRUCTIONS_AVAILABLE
-    except (AttributeError, OSError):
-        return True
+# ---- what the build needs, and how winget installs it (pc_check.py, shared with the launcher's Easy Build) ------
+from pc_check import WINGET, has_avx2, winget_cmd  # noqa: E402,F401  (kept importable from here)
 
 
 def check_pc() -> list[dict]:
-    """[{key, name, ok, detail, fix}] - fix: a winget key, or "" when nothing can be installed for it."""
-    rows = []
-    rows.append({"key": "cpu", "name": "Processor with AVX2", "ok": has_avx2(),
-                 "detail": "Intel Haswell / AMD Ryzen or newer", "fix": ""})
-    vk = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "vulkan-1.dll"
-    rows.append({"key": "gpu", "name": "Graphics driver with Vulkan", "ok": vk.is_file(),
-                 "detail": "update your graphics driver if this is missing", "fix": ""})
-    msvc = False
-    try:
-        sys.path.insert(0, str(SYSTEM / "Engine" / "Source"))
-        from swrecomp.pipeline import build as b
-        msvc = b.find_toolchain().name == "msvc"
-    except Exception:
-        msvc = False
-    rows.append({"key": "msvc", "name": "Visual Studio Build Tools (C++)", "ok": msvc,
-                 "detail": "compiles the game (about 3 GB download)", "fix": "msvc"})
-    llvm = Path(r"C:\Program Files\LLVM\bin\clang-cl.exe").is_file()
-    rows.append({"key": "llvm", "name": "LLVM / clang", "ok": llvm, "detail": "makes the game fast", "fix": "llvm"})
-    dotnet = False
-    try:
-        r = subprocess.run(["dotnet", "--list-runtimes"], capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW)
-        dotnet = "Microsoft.NETCore.App 10." in r.stdout
-    except (OSError, subprocess.SubprocessError):
-        dotnet = False
-    rows.append({"key": "dotnet", "name": ".NET 10 runtime", "ok": dotnet, "detail": "the shader translator", "fix": "dotnet"})
-    vks = os.environ.get("VULKAN_SDK") or ""
-    sdk = bool(vks and Path(vks).is_dir()) or any(Path(r"C:\VulkanSDK").glob("*/Lib/vulkan-1.lib"))
-    rows.append({"key": "vulkan", "name": "Vulkan SDK", "ok": sdk, "detail": "graphics headers for the build", "fix": "vulkan"})
-    return rows
-
-
-def winget_cmd(key: str) -> list[str]:
-    pkg = WINGET[key]
-    return ["winget", "install", "-e", "--id", pkg[0], *pkg[1:], "--accept-source-agreements",
-            "--accept-package-agreements", "--silent", "--disable-interactivity"]
+    pc_check.refresh_path()                  # tools winget installed a moment ago are found right away
+    return pc_check.check_pc(SYSTEM)
 
 
 def xinput_pads() -> int:
@@ -485,6 +440,7 @@ class Wizard:
             self.btn_next.configure(text="Next")
             return
         name, cmd, _w, prog = self.build_steps[self.build_i]
+        pc_check.refresh_path()
         self.build_name = name
         self.build_prog = prog() if prog else None
         self.build_head.set(f"Step {self.build_i + 1} of {len(self.build_steps)}: {name}")

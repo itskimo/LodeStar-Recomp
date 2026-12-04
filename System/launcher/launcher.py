@@ -39,6 +39,8 @@ import controls  # noqa: E402
 import controls_ui  # noqa: E402
 import mods_cfg  # noqa: E402
 import pc_advice  # noqa: E402
+import pc_check  # noqa: E402
+import build_window  # noqa: E402
 import updater  # noqa: E402
 import mods_ui  # noqa: E402
 import shader_prep  # noqa: E402
@@ -803,6 +805,32 @@ def translator_newer_than(gen_marker: Path, source_dir: Path) -> bool:
     return any(p.stat().st_mtime > built for p in source_dir.rglob("*.py"))
 
 
+EASY_STEP_NAMES = {"recompile": "Translate the game's code (about 10 minutes)",
+                   "xlate": "Build the shader translator (about a minute)",
+                   "build": "Compile the game (10-20 minutes)",
+                   "shaders": "Prepare the shaders (a minute or more)"}
+
+
+def easy_build_plan(files_ok: bool, missing_tools: list[str], dump_version: str, built_version: str,
+                    xlate_ok: bool, exe_ok: bool, exe_stale: bool, shaders_ready: bool) -> list[str]:
+    """What Easy Build has to do, in order: 'install:<winget key>' for each missing build tool, then
+    'recompile' (no generated code, or made from another game version), 'xlate' (shader translator missing),
+    'build' (no game, an outdated one, or after a recompile) and 'shaders' (not prepared or outdated, or the
+    translator is rebuilt).  Empty when everything is ready, or when there are no game files to build from."""
+    if not files_ok:
+        return []
+    plan = [f"install:{k}" for k in missing_tools]
+    if not built_version or (dump_version and dump_version != built_version):
+        plan.append("recompile")
+    if not xlate_ok:
+        plan.append("xlate")
+    if "recompile" in plan or not exe_ok or exe_stale:
+        plan.append("build")
+    if not shaders_ready or "xlate" in plan:
+        plan.append("shaders")
+    return plan
+
+
 def free_memory_gb() -> tuple[float, float] | None:
     """(free, total) physical memory in GB, Windows only."""
     if sys.platform != "win32":
@@ -919,6 +947,15 @@ class LauncherApp:
         self._last_mem = 0.0
         self.recomp_progress: RecompileProgress | None = None
         self.history = load_history(self.root_dir)
+        # Easy Build: the PC check (pc_check.py, in the background) and whether its chain of steps is running
+        self.pc_rows: list[dict] | None = None
+        self._pc_checking = False
+        self._pc_then = None
+        self._easy_running = False
+        self._easy_kind = ""                # "build" or "install" (the Build window's tools step)
+        self._easy_then = None              # called with True / False when the chain ends
+        self._importing = False             # Import game files is copying
+        self.build_win = None               # the Build window (build_window.py), when open
         # animation state
         self._tick = 0
         self._bar_target = 0.0              # 0..1000, the bar eases towards it
@@ -950,6 +987,7 @@ class LauncherApp:
         self.root.after(100, self.poll_output)
         self.root.after(33, self._animate)
         self.root.after(800, self._after_update)                 # an update just applied: its rebuild
+        self.root.after(1200, self._run_pc_check)                # build tools, for the Easy Build checklist
         if self.settings.get("check_updates", True):
             self.root.after(1500, self._check_update)             # every start, in the background
 
@@ -1419,8 +1457,11 @@ class LauncherApp:
                     muted=True).pack(side="right")
 
         # tabs
-        self.seg = ui.Segmented(page, ["Overview", "Build", "Log", "Mods"], self._show_panel, bg=c["bg"], width=480)
-        self.seg.pack(pady=(P["lg"], P["md"]))
+        self.tab_row = tk.Frame(page, bg=c["bg"])
+        self.tab_row.pack(fill="x", pady=(P["lg"], P["md"]))
+        self.seg = ui.Segmented(self.tab_row, ["Overview", "Build", "Log", "Mods"], self._show_panel, bg=c["bg"],
+                                width=480)
+        self.seg.pack()
         holder = tk.Frame(page, bg=c["bg"])
         holder.pack(fill="both", expand=True)
         self.panels = [tk.Frame(holder, bg=c["bg"]) for _ in range(4)]
@@ -1442,6 +1483,10 @@ class LauncherApp:
                 p.place_forget()
         self.panels[i].place(x=0, y=14, relwidth=1, relheight=1)
         ui.slide_in(self.panels[i])
+        if i == 1:                                     # the Build tab's Easy / Advanced switch, on the tab row
+            self.build_seg.place(in_=self.tab_row, x=0, rely=0.5, anchor="w")
+        else:
+            self.build_seg.place_forget()
         self.settings["tab"] = i
         if i == 3:
             self.mods_panel.show()
@@ -1488,6 +1533,47 @@ class LauncherApp:
         self._describe_options()
 
     def _build_build(self, panel: tk.Frame) -> None:
+        """The Build tab: Easy (one button that does whatever is missing) and Advanced (every step by hand)."""
+        c, P = COLORS, ui.SPACE
+        self.build_seg = ui.Segmented(self.tab_row, ["Quick build", "Advanced"], self._show_build_view,
+                                      bg=c["bg"], width=250, height=30)            # placed on the tab row by _show_panel
+        holder = tk.Frame(panel, bg=c["bg"])
+        holder.pack(fill="both", expand=True)
+        self.build_views = [tk.Frame(holder, bg=c["bg"]) for _ in range(2)]
+        self._build_easy(self.build_views[0])
+        self._build_advanced(self.build_views[1])
+        view = 1 if self.settings.get("build_view") == "advanced" else 0
+        self.build_seg.select(view, notify=False)
+        self._show_build_view(view, slide=False)
+
+    def _show_build_view(self, i: int, slide: bool = True) -> None:
+        for k, v in enumerate(self.build_views):
+            if k != i:
+                v.place_forget()
+        self.build_views[i].place(x=0, y=14 if slide else 0, relwidth=1, relheight=1)
+        if slide:
+            ui.slide_in(self.build_views[i])
+        self.settings["build_view"] = "advanced" if i == 1 else "easy"
+
+    def _build_easy(self, panel: tk.Frame) -> None:
+        """Quick build: the Build icon, one line saying what is left, one button (it opens build_window.py)."""
+        c, P = COLORS, ui.SPACE
+        card = ui.Card(panel, bg=c["bg"], pad=P["xxl"], radius=ui.RADIUS["xl"])
+        card.pack(fill="x")
+        b = card.body
+        theme = "dark" if self.settings.get("theme") == "Dark" else "paper"
+        try:
+            self._build_icon = tk.PhotoImage(file=str(Path(__file__).resolve().parent / "assets" / "icons" /
+                                                      f"build_{theme}.png"))
+            tk.Label(b, image=self._build_icon, bg=c["card"]).pack(pady=(P["sm"], P["lg"]))
+        except tk.TclError:
+            self._build_icon = None
+        self.easy_note_var = tk.StringVar(value="")
+        tk.Label(b, textvariable=self.easy_note_var, font=ui.F(12), bg=c["card"], fg=c["muted"]).pack()
+        self.btn_easy = ui.PillButton(b, "Build", self.on_easy_build, kind="primary", size="lg", width=260)
+        self.btn_easy.pack(pady=(P["lg"], P["sm"]))
+
+    def _build_advanced(self, panel: tk.Frame) -> None:
         c, P = COLORS, ui.SPACE
         grid = tk.Frame(panel, bg=c["bg"])
         grid.pack(fill="both", expand=True)
@@ -1520,6 +1606,11 @@ class LauncherApp:
         f = btn_row(b)
         self.btn_recompile = ui.PillButton(f, "Recompile", self.on_recompile, kind="secondary", size="sm")
         self.btn_recompile.pack(side="left")
+        # developer tools, on the same row so the Advanced view still fits the window
+        tk.Label(f, text="Developer", font=ui.F(9, 600), bg=c["card"], fg=c["muted"]).pack(side="left",
+                                                                                           padx=(P["xl"], 0))
+        ui.PillButton(f, "Run tests", self.on_tests, kind="ghost", size="sm").pack(side="left", padx=6)
+        ui.PillButton(f, "Test frame", self.on_test_frame, kind="ghost", size="sm").pack(side="left")
 
         b = self._card(grid, "Build", "Compile the C code into the game (LodeStar Game.exe). Only changed files are rebuilt.")
         place(b, 1, 0)
@@ -1551,11 +1642,7 @@ class LauncherApp:
         ttk.Checkbutton(b, text="Prewarm recorded pipelines at game start (experimental)",
                         variable=self.var_prewarm, command=self._store_prewarm).pack(anchor="w", pady=(P["sm"], 0))
 
-        dev = tk.Frame(panel, bg=c["bg"])
-        dev.pack(fill="x", pady=(P["md"], 0))
-        tk.Label(dev, text="Developer", font=ui.F(9, 600), bg=c["bg"], fg=c["muted"]).pack(side="left")
-        ui.PillButton(dev, "Run tests", self.on_tests, kind="ghost", size="sm", bg=c["bg"]).pack(side="left", padx=6)
-        ui.PillButton(dev, "Test frame", self.on_test_frame, kind="ghost", size="sm", bg=c["bg"]).pack(side="left")
+
 
     def _build_log(self, panel: tk.Frame) -> None:
         c, t, P = COLORS, ui.T, ui.SPACE
@@ -2483,17 +2570,49 @@ class LauncherApp:
             self.xlate_var.set(f"✔ Shader translator ready ({self._age(self.xlate_dll)})")
         else:
             self.xlate_var.set("✘ Shader translator not built: the game draws nothing without it")
-        if not files_ok:
-            hint = "Choose your game files (Build tab)."
-        elif not gen_ok:
-            hint = "Recompile the game code (Build tab)."
-        elif not exe_ok or stale:
-            hint = "Build the game (Build tab)."
+        if not (files_ok and ok):
+            hint = "Import your game files (Build tab)."
+        elif not gen_ok or not exe_ok or stale:
+            hint = "Press Build (Build tab)."
         else:
             hint = "Ready to play."
         self.hint_var.set(hint)
         self._refresh_shader_status()
+        self._refresh_easy(files_ok and ok)
         self._set_buttons()
+
+    def _easy_plan(self) -> list[str]:
+        """easy_build_plan() for the current state (build tools: the last PC check)."""
+        files_ok = game_files_check(self.root_dir)[0]
+        dump, _ = game_version(_resolve_exefs() / "main")
+        built, _ = built_game_version(self.work / "gen")
+        gen = self.work / "gen" / "program.json"
+        exe_ok = self.exe.is_file()
+        stale = exe_ok and ((gen.is_file() and gen.stat().st_mtime > self.exe.stat().st_mtime) or
+                            runtime_newer_than(self.exe, self.root_dir / SYSTEM_DIR / "Engine" / "Runtime"))
+        missing = [r["fix"] for r in (self.pc_rows or []) if not r["ok"] and r["fix"]]
+        shaders = shader_prep.cache_status(self._shader_dir(), shader_prep.translator_id(self.xlate_dll),
+                                           self.gpu_key)["state"] == "ready"
+        return easy_build_plan(files_ok, missing, dump, built, self.xlate_dll.is_file(), exe_ok, stale, shaders)
+
+    def _refresh_easy(self, files_ok: bool) -> None:
+        """Quick build: one line saying what is left (the Build window shows the steps)."""
+        if not hasattr(self, "btn_easy") or self._easy_running:
+            return
+        rows = self.pc_rows
+        if not files_ok:
+            note = "Start here: add your game files."
+        elif rows is None:
+            note = "Checking what is needed..."
+        elif any(not r["ok"] and not r["fix"] for r in rows):
+            note = "This PC cannot run LodeStar. Press Build to see why."
+        else:
+            plan = self._easy_plan()
+            n = len(plan)
+            note = "✔  Ready to play" if not plan else f"{n} step{'s' if n > 1 else ''} left" + (
+                "  ·  about 10-30 minutes" if "build" in plan or "recompile" in plan else "")
+        self.btn_easy.configure(text="Build")
+        self.easy_note_var.set(note)
 
     def _short(self, path: Path) -> str:
         try:
@@ -2516,6 +2635,8 @@ class LauncherApp:
         state = "disabled" if busy else "normal"
         for b in (self.btn_recompile, self.btn_build, self.btn_clean, self.btn_xlate):
             b.configure(state=state)
+        # the Build window can always be opened, also to watch a running build; not while another job runs
+        self.btn_easy.configure(state="disabled" if busy and not self._easy_running else "normal")
         self.btn_shaders.configure(state="disabled" if busy or not self.exe.is_file() else "normal")
         self.btn_play.configure(state="disabled" if busy or not self.exe.is_file() else "normal")
         self.btn_update.configure(state=state)
@@ -2660,14 +2781,24 @@ class LauncherApp:
             if errs:
                 self.detail_var.set("First error: " + errs[0][:160])
         self.refresh_status()
-        # a chain of steps (after an update, shader preparation): the next one only after a clean finish
+        # a chain of steps (after an update, shader preparation, Easy Build): the next one only after a clean
+        # finish.  A failed install (winget) does not stop Easy Build: it often means "already installed", and a
+        # tool that is really missing makes the next step fail with a clearer error.
+        ok = task.returncode == 0 and not task.stopped
+        if task.name.startswith("install-") and not task.stopped and task.returncode != 0:
+            self.log(f"[build] winget ended with code {task.returncode}; continuing", "warn")
+            ok = True
+        continuing = False
         if self.pipeline:
-            if task.returncode == 0 and not task.stopped:
+            if ok:
                 step = self.pipeline.pop(0)
                 self.root.after(300, step)
+                continuing = True
             else:
                 self.log("[launcher] the remaining steps stopped (the previous one did not succeed)", "system")
                 self.pipeline.clear()
+        if self._easy_running and not continuing:
+            self._easy_finished(ok)
 
     def poll_output(self) -> None:
         try:
@@ -2745,8 +2876,119 @@ class LauncherApp:
         cmd += ["--max-functions", "10000000", "--out", str(self.work)]
         self._start("recompile", cmd, title="Recompiling (ARM -> C)")
 
+    # -- Easy Build: check the PC, then run only the steps that are missing, one after another ----------------------
+    def _run_pc_check(self, then=None) -> None:
+        """pc_check.check_pc() in the background (it asks dotnet, a few seconds); then() runs on the UI thread after."""
+        if then:
+            self._pc_then = then
+        if self._pc_checking:
+            return
+        self._pc_checking = True
+        self._set_buttons()
+        system = self.root_dir / SYSTEM_DIR
+
+        def work():
+            try:
+                pc_check.refresh_path()                   # tools winget installed meanwhile
+                rows = pc_check.check_pc(system)
+            except Exception as e:                        # never leave the button stuck on "checking"
+                rows = []
+                self.root.after(0, lambda: self.log(f"[build] PC check failed: {e}", "warn"))
+            try:
+                self.root.after(0, lambda: self._pc_checked(rows))
+            except (RuntimeError, tk.TclError):
+                pass                                      # the launcher was closed meanwhile
+        threading.Thread(target=work, daemon=True).start()
+
+    def _pc_checked(self, rows: list[dict]) -> None:
+        self.pc_rows, self._pc_checking = rows, False
+        self.refresh_status()
+        then, self._pc_then = self._pc_then, None
+        if then:
+            then()
+
+    def on_easy_build(self) -> None:
+        """Build tab > Quick build > Build: the step-by-step Build window (build_window.py)."""
+        if self.build_win is not None and self.build_win.alive():
+            self.build_win.lift()
+            return
+        self.build_win = build_window.BuildWindow(self)
+
+    def _files_ok(self) -> bool:
+        return game_files_check(self.root_dir)[0]
+
+    def _dump_version(self) -> str:
+        return game_version(_resolve_exefs() / "main")[0]
+
+    def _step_name(self, key: str) -> str:
+        if key.startswith("install:"):
+            names = {r["fix"]: r["name"] for r in self.pc_rows or [] if r["fix"]}
+            return "Install " + names.get(key[8:], key[8:])
+        return EASY_STEP_NAMES[key]
+
+    def _easy_start(self, plan: list[str], kind: str = "build", then=None) -> None:
+        """Run the steps of plan one after another (the pipeline); then(ok) when the chain ends."""
+        if self.task or self._easy_running or not plan:
+            return
+        names = {r["fix"]: r["name"] for r in self.pc_rows or [] if r["fix"]}
+        steps = [self._easy_step(k, names) for k in plan]
+        self._easy_running, self._easy_kind, self._easy_then = True, kind, then
+        self._easy_total = len(steps)
+        self.pipeline = list(steps[1:])
+        self.log(f"[build] {len(steps)} step(s): " + ", ".join(plan), "system")
+        steps[0]()
+
+    def _easy_step(self, key: str, names: dict):
+        """A callable that starts one step of the plan (the pipeline runs it after the previous one succeeded)."""
+        def mark():
+            n = self._easy_total - len(self.pipeline)
+            self.easy_note_var.set(f"Step {n} of {self._easy_total}: " + (
+                f"installing {names.get(key[8:], key[8:])}" if key.startswith("install:") else
+                EASY_STEP_NAMES[key][0].lower() + EASY_STEP_NAMES[key][1:]))
+            self.btn_easy.configure(text="Building…")
+
+        def run():
+            mark()
+            pc_check.refresh_path()                       # a tool installed by an earlier step is found
+            if key.startswith("install:"):
+                tool = key[8:]
+                self._start(f"install-{tool}", pc_check.winget_cmd(tool),
+                            title=f"Installing {names.get(tool, tool)} (Windows may ask for permission)")
+            elif key == "recompile":
+                self._recompile_now()
+            elif key == "xlate":
+                self.on_build_xlate()
+            elif key == "build":
+                self._build(fast=False)                   # Easy Build always makes the fast-running game
+            elif key == "shaders":
+                self.on_shaders()
+            if self.task is None and self._easy_running:  # the step could not start (its error is in the log)
+                self.pipeline.clear()
+                self._easy_finished(False)
+        run._easy_key = key                               # (the Build window counts the steps still waiting)
+        return run
+
+    def _easy_finished(self, ok: bool) -> None:
+        self._easy_running = False
+        then, self._easy_then = self._easy_then, None
+        if self._easy_kind == "install":
+            self.log("[build] build tools installed" if ok else "[build] installing stopped", "good" if ok else "warn")
+        elif ok:
+            self.log("[build] done: ready to play", "good")
+            self.set_status("Build finished", "good")
+        else:
+            self.log("[build] stopped before the end; press Build again to continue from there", "warn")
+        self.refresh_status()
+        if then:
+            then(ok)
+        if self._easy_kind == "build":
+            self._run_pc_check()                          # refreshes the checklist
+
     def on_build(self) -> None:
-        env = {"SW_OPT": "/Od"} if self.var_fast.get() else {}
+        self._build(self.var_fast.get())
+
+    def _build(self, fast: bool) -> None:
+        env = {"SW_OPT": "/Od"} if fast else {}
         jobs, big = self.var_jobs.get().strip(), self.var_big_jobs.get().strip()
         if jobs.isdigit() and int(jobs) > 0:
             env["SW_JOBS"] = jobs
@@ -2984,7 +3226,7 @@ class LauncherApp:
             return
         self.shader_progress = shader_prep.ShaderPrepProgress()
         self.btn_shaders.configure(text="Building Shaders...")
-        self.pipeline = [self._shaders_prepare]
+        self.pipeline.insert(0, self._shaders_prepare)     # ahead of any steps still waiting (Easy Build)
         self._start("shaders-scan", [sys.executable, "-u", str(self.root_dir / SYSTEM_DIR / "Engine" / "Tools" / "shader_census.py"),
                                     "--out", str(self._shader_dir())],   # RomFS: Config/config.json, as the census reads it
                     title="Building shaders: scanning game files")
@@ -3104,7 +3346,14 @@ class LauncherApp:
             except OSError as e:
                 self.root.after(0, lambda: messagebox.showerror("Import game files", f"Copying failed: {e}"))
         self.log(f"[import] {found['exefs']} + {found['romfs']} -> {game}", "system")
-        threading.Thread(target=work, daemon=True).start()
+        self._importing = True
+
+        def copy():
+            try:
+                work()
+            finally:
+                self.root.after(0, lambda: setattr(self, "_importing", False))
+        threading.Thread(target=copy, daemon=True).start()
 
     def on_select_romfs(self) -> None:
         self._choose_dir("romfs_dir", "Select the extracted RomFS folder")

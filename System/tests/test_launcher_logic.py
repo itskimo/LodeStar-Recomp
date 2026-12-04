@@ -298,3 +298,22 @@ def test_graphics_env_helpers_2026_11_25():
     assert L.perf_overlay_level(True) == 1 and L.perf_overlay_level("Detailed") == 2
     assert L.picture_env({"upscaler": "Bilinear", "sharpness": "70", "colors": "Rich"}) == \
         {"SW_UPSCALE": "0", "SW_SHARP": "7", "SW_COLORS": "2"}
+
+
+def test_easy_build_plan():
+    from launcher.launcher import easy_build_plan as plan
+    # no game files: nothing can be built (the button imports them instead)
+    assert plan(False, ["llvm"], "", "", False, False, False, False) == []
+    # fresh install: tools, translate, translator, compile, shaders - in that order
+    assert plan(True, ["msvc", "llvm"], "1.0.0", "", False, False, False, False) == \
+        ["install:msvc", "install:llvm", "recompile", "xlate", "build", "shaders"]
+    # everything ready: nothing to do
+    assert plan(True, [], "1.0.0", "1.0.0", True, True, False, True) == []
+    # only the game is outdated (an update changed the runtime)
+    assert plan(True, [], "1.0.0", "1.0.0", True, True, True, True) == ["build"]
+    # a dump of another game version: translated again, which means compiling again
+    assert plan(True, [], "1.1.1", "1.0.0", True, True, False, True) == ["recompile", "build"]
+    # a new shader translator makes the prepared shaders outdated
+    assert plan(True, [], "1.0.0", "1.0.0", False, True, False, True) == ["xlate", "shaders"]
+    # unknown dump version ('' when main is unreadable) does not force a recompile
+    assert plan(True, [], "", "1.0.0", True, True, False, False) == ["shaders"]

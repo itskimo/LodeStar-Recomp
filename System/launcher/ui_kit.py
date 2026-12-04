@@ -257,8 +257,9 @@ class PillButton(tk.Canvas):
 class Segmented(tk.Canvas):
     """Apple segmented control: parchment track, white knob that slides to the chosen segment."""
 
-    def __init__(self, parent, items: list[str], on_change, bg: str | None = None, width: int = 360):
-        super().__init__(parent, height=36, width=width, bg=bg or T["page"], highlightthickness=0, bd=0,
+    def __init__(self, parent, items: list[str], on_change, bg: str | None = None, width: int = 360,
+                 height: int = 36):
+        super().__init__(parent, height=height, width=width, bg=bg or T["page"], highlightthickness=0, bd=0,
                          cursor="hand2")
         self.items, self.on_change, self.index = items, on_change, 0
         self._pos = Tween(self, lambda _v: self._draw(), 0.0, 220)
