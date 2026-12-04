@@ -1061,6 +1061,8 @@ class LauncherApp:
         self.all_lines: list[tuple[str, str]] = []
         self.pipeline: list = []            # remaining steps of a chain (after an update, shader preparation)
         self.shader_progress = None         # Build Shaders progress (shader_prep.ShaderPrepProgress)
+        self.vs_progress = None             # C++ compiler install progress (pc_check.VsInstallProgress)
+        self._vs_polled = 0.0
         self.gpu_key = None                 # sw_app.exe --gpu-info, read once in the background
         self._gpu_probe_started = False
         self._last_mem = 0.0
@@ -2938,12 +2940,14 @@ class LauncherApp:
             return
         self.progress = BuildProgress() if name == "build" else None
         self.recomp_progress = RecompileProgress() if name == "recompile" else None
+        # the C++ compiler's installer prints nothing: its own logs tell how far it is (pc_check.VsInstallProgress)
+        self.vs_progress = pc_check.VsInstallProgress(time.time()) if name == "install-msvc" else None
         if not name.startswith("shaders"):
             self.shader_progress = None
         self.log(f"[launcher] {title or name} started  ({' '.join(cmd)})", "system")
         self.task_var.set(title or name)
         self.detail_var.set("Starting...")
-        determinate = name in ("build", "recompile") or name.startswith("shaders")
+        determinate = name in ("build", "recompile", "install-msvc") or name.startswith("shaders")
         self.bar.configure(mode="determinate" if determinate else "indeterminate")
         self._set_bar(0, instant=True)
         if not determinate:
@@ -2959,6 +2963,7 @@ class LauncherApp:
         self.bar.configure(mode="determinate")
         self._set_bar(1000 if task.returncode == 0 else 0, instant=task.returncode != 0)
         self.recomp_progress = None
+        self.vs_progress = None
         took = format_duration(time.time() - task.started)
         if task.stopped:
             verdict, color = "stopped", "warn"
@@ -3051,7 +3056,15 @@ class LauncherApp:
                 self.log(payload)
         except queue.Empty:
             pass
-        if self.task and self.recomp_progress:
+        if self.task and self.vs_progress:
+            if time.time() - self._vs_polled >= 1:                         # its logs, once a second
+                self._vs_polled = time.time()
+                vp = self.vs_progress
+                vp.poll()
+                self._set_bar(vp.fraction * 1000)
+                el = time.time() - self.task.started
+                self.detail_var.set(f"{vp.describe()}   ·   {int(el // 60)}:{int(el % 60):02d}")
+        elif self.task and self.recomp_progress:
             if self._tick % 30 == 0:
                 self.detail_var.set(self.recomp_progress.describe())
         elif self.task and not self.progress and not self.shader_progress and not getattr(self, "_prewarm_shown", False):

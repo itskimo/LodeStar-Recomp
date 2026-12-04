@@ -224,18 +224,42 @@ class BuildWindow:
             tk.Label(row, text=r["name"], font=ui.F(10, 600), bg=T["canvas"], fg=T["ink"]).pack(side="left")
             ui.Toggle(row, self.tool_vars[r["fix"]], bg=T["canvas"]).pack(side="right")
         btn = self._button("Install", self.install)
+        bar = ui.PillBar(self.body, bg=T["canvas"], height=8)
         status = tk.StringVar()
-        self._text(var=status, size=10)
+        lb = self._text(var=status, size=10)
+        detail = tk.StringVar()
+        self._text(var=detail, size=9)
         self._link("Skip", self._skip_tools)
+        shown = []                                    # [mode] while the bar is on screen
 
         def dyn():
             a = self.app
-            if a._easy_running and a._easy_kind == "install":
+            installing = a._easy_running and a._easy_kind == "install"
+            if installing:
                 status.set(a.easy_note_var.get() + "... (Windows may ask for permission)")
-            elif a._pc_checking:
-                status.set("Checking...")
-            else:
-                status.set("")
+                # the compiler: real progress from its installer's logs; the others report none - a moving bar
+                mode = "determinate" if a.vs_progress else "indeterminate"
+                if not shown or shown[0] != mode:
+                    if not shown:
+                        bar.pack(fill="x", padx=40, pady=(ui.SPACE["sm"], ui.SPACE["sm"]), before=lb)
+                    else:
+                        bar.stop()
+                    shown[:] = [mode]
+                    bar.configure(mode=mode)
+                    if mode == "indeterminate":
+                        bar.start()
+                if mode == "determinate":
+                    bar.configure(value=a._bar_target)
+                    detail.set(a.detail_var.get())
+                else:
+                    detail.set("")
+            elif shown:
+                bar.stop()
+                bar.pack_forget()
+                shown.clear()
+                detail.set("")
+            if not installing:
+                status.set("Checking..." if a._pc_checking else "")
             busy = a.task is not None or a._pc_checking
             btn.configure(state="disabled" if busy or not any(v.get() for v in self.tool_vars.values())
                           else "normal")
