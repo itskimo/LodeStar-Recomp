@@ -25,7 +25,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-REPO = "marcelkimo778-afk/LodeStar-Recomp"
+REPO = "itskimo/LodeStar-Recomp"
 UA = "LodeStar-Launcher/1.0"
 KINDS = ("launcher", "rebuild", "recompile")            # least to most work
 BUTTON = {"launcher": "Update launcher", "rebuild": "Update & rebuild", "recompile": "Update & full rebuild"}
