@@ -17,22 +17,50 @@
 
 ## Getting started
 
+**Download → import your dump → Build → Play.** The installer and the launcher set up everything else for you.
+
 New here? The illustrated walkthrough is in **[docs/TUTORIAL.md](docs/TUTORIAL.md)**.
 
-1. **Install LodeStar** - download the installer from [Releases](../../releases), or clone this repository.
+1. **Install LodeStar**: run `LodeStar-Setup-x.y.z.exe` from [Releases](../../releases).
 2. **Dump your game** from your own Switch, as an already-extracted **ExeFS** and **RomFS** (for example with
-   nxdumptool: "Dump ExeFS" and "Dump RomFS" of the base game, version 1.0.0).
+   nxdumptool: "Dump ExeFS" and "Dump RomFS" of the base game).
 3. **Start LodeStar**, click **Import game files** and pick the folder with your `exefs` and `romfs`.
    The launcher checks the files and the game version.
-4. Click **Build** once (it translates and compiles the game on your PC: 10-30 minutes depending on the CPU), then
-   **Play**.
+4. Click **Build** once. Any build tools that are missing are downloaded and installed first, then the game is
+   translated and compiled on your PC (10-30 minutes depending on the CPU). Then click **Play**.
+
+### Supported game versions
+
+| Version | Status |
+|---|---|
+| 1.0.0 (base game) | ✅ Supported |
+| 1.1.1 (latest update) | 🚧 In progress: a preview is coming |
 
 ### Requirements
 
 - Windows 10/11 x64, a graphics card with Vulkan 1.3, a CPU with AVX2 (Intel Haswell / AMD Ryzen or newer).
-- For the one-time build: Microsoft's C++ compiler (command-line tools only, not the Visual Studio app), LLVM/clang, the .NET runtime, Python 3. The installer
-  checks these and helps you install what is missing.
 - About 20 GB free disk space (your dump + the build).
+- An internet connection for the first build, if build tools have to be downloaded.
+
+<details>
+<summary><b>Build tools</b> (installed automatically: you only need these yourself if you compile by hand)</summary>
+
+The one-time build needs a few free developer tools. **When you use the installer and the launcher you don't need to
+do anything:** the installer adds Python, and the launcher installs the rest before the first build (Windows
+may ask for permission).
+
+| Tool | Used for |
+|---|---|
+| Microsoft C++ compiler + Windows SDK (Build Tools only, not the Visual Studio app) | building the game |
+| LLVM / clang | compiling the translated game (fast code) |
+| .NET 10 runtime | the shader translator |
+| Vulkan SDK | graphics headers for the build |
+| Python 3 | the recompiler and build scripts |
+
+If you clone the repository and want to build by hand instead, install these yourself and follow
+[docs/DEVELOPING.md](docs/DEVELOPING.md).
+
+</details>
 
 ## Folders
 
