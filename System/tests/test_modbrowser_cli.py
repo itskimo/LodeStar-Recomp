@@ -46,7 +46,7 @@ def test_sources_and_search(cli):
     ids = [x["id"] for x in s["sources"]]
     assert ids[0] == "mock" and "gamebanana" in ids and "nexus" in ids and "github" in ids
     gb = next(x for x in s["sources"] if x["id"] == "gamebanana")
-    assert not gb["available"] and gb["why"] and not gb["verified"]          # needs a game id; unverified
+    assert gb["available"] and gb["verified"]          # Legends: Arceus built in, no setup; checked live 2026-12-05
     r = _call(cli, "search", source="mock", per_page=10, page=1)
     assert len(r["mods"]) == 10 and r["more"] and r["mods"][0]["id"] == "1"
     assert r["mods"][0]["compat"]["compat"] == "match"
@@ -54,7 +54,7 @@ def test_sources_and_search(cli):
     assert r4["mods"] and not r4["more"]
     assert [m["id"] for m in _call(cli, "search", source="mock", q="shiny")["mods"]] == ["1"]
     with pytest.raises(mbc.CliError):
-        _call(cli, "search", source="gamebanana")                          # the error text, never a crash
+        _call(cli, "search", source="nexus")       # a source that needs setup: the error text, never a crash (offline)
 
 
 def test_details_and_thumbnail(cli):
