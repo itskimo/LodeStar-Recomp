@@ -2096,7 +2096,8 @@ class LauncherApp:
         row(g, "Emulated CPU cores:", lambda p: ttk.Combobox(p, textvariable=local["cpu_cores"],
                                                              values=CPU_CORE_CHOICES, state="readonly", width=6),
             "How many guest threads may run at the same time (multi mode). The Switch has 3. "
-            "auto: all of your CPU's threads (3 to 16).")
+            "auto (recommended): all of your CPU's threads (3 to 16). Fewer is slower: on a 16-thread CPU "
+            "8 cores gave 157 fps, auto 180.")
 
         dump, _bid = game_version(_resolve_exefs() / "main")
         built, _bbid = built_game_version(self.work / "gen")

@@ -32,7 +32,9 @@ BUTTON = {"launcher": "Update launcher", "rebuild": "Update & rebuild", "recompi
 # never overwritten by an update: the player's game files, mods, settings, saves, the built game and its caches
 PROTECTED = ("Game/", "Mods/", "Settings/", "System/build_work/gen/", "System/build_work/images/",
              "System/build_work/out/", "System/build_work/objcache/", "System/build_work/xlate/sw_xlate",
-             "System/Build/", "System/Engine/pgo/", "unins")
+             "System/Build/", "unins")
+# System/Engine/pgo/ (the speed profiles) is NOT protected: a release ships the profiles made for its own translated
+# code, and an install kept older ones before (2026-12-05) - updated players missed the newer speed profiles
 
 
 def project_root() -> Path:

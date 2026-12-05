@@ -65,6 +65,9 @@ def play_route(route: Path, seconds: float, romfs: str) -> int:
     env = dict(os.environ)
     env["LLVM_PROFILE_FILE"] = str(RAW / "pgo_%p.profraw")
     env["SW_FPS"] = env.get("SW_FPS", "60")
+    # single-core, as both shipped profiles were made (bench.py runs multi-core by default since 2026-12-05): the
+    # profile's counters are not atomic, so threads running at once would lose counts
+    env["SW_MULTICORE"] = env.get("SW_MULTICORE", "0")
     if romfs:
         env["SW_ROMFS"] = romfs
     return subprocess.call([sys.executable, "-u", str(SYSTEM / "Engine" / "Tools" / "bench.py"), "pgo_route",

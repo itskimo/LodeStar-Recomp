@@ -87,11 +87,23 @@ def pgo_profile_for(gen_dir: Path) -> Path:
         return PGO_DIR / "none.profdata"
     packed = PGO_DIR / f"arceus_{ver}.profdata.gz"        # the project keeps it compressed (about 3 MB)
     out = WORK / "pgo" / f"arceus_{ver}.profdata"
-    if packed.is_file() and (not out.is_file() or out.stat().st_mtime < packed.stat().st_mtime):
-        import gzip
-        out.parent.mkdir(parents=True, exist_ok=True)
-        with gzip.open(packed, "rb") as src, open(out, "wb") as dst:
-            shutil.copyfileobj(src, dst)
+    if packed.is_file():
+        # unpacked again whenever the packed profile's content changes (an update, a pull, make_pgo), whatever the
+        # file times say: <out>.src holds the SHA-256 of the .gz it was unpacked from
+        src_id = out.with_name(out.name + ".src")
+        want = hashlib.sha256(packed.read_bytes()).hexdigest()
+        try:
+            have = src_id.read_text(encoding="utf-8").strip() if out.is_file() else ""
+        except OSError:
+            have = ""
+        if have != want:
+            import gzip
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_name(out.name + ".tmp")
+            with gzip.open(packed, "rb") as src, open(tmp, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            os.replace(tmp, out)
+            src_id.write_text(want, encoding="utf-8")
     return out
 GEN_DIR = WORK / "gen"
 IMAGES_SRC = WORK / "images"
@@ -120,7 +132,8 @@ def compiler_crashed(result) -> bool:
     Localised MSVC prints "Fehler" etc. but always keeps the Cnnnn codes."""
     text = result.stdout + result.stderr
     return result.returncode >= 0x80000000 or result.returncode < 0 or \
-        re.search(r"\b(C1001|C1002|C1060|C1063)\b", text) is not None
+        re.search(r"\b(C1001|C1002|C1060|C1063)\b", text) is not None or \
+        "failed due to signal" in text or "PLEASE submit a bug report" in text   # clang-cl
 
 
 def parse_module_table(sw_program_c: Path):
@@ -485,7 +498,16 @@ def main() -> int:
                 state["slow"].append(src.name)
                 print(f"  SLOW: {src.name} exceeded {FILE_TIMEOUT}s at {opt}; retrying with {fallback_opt}")
             status, result = compile_one(src, fallback_opt)
-        elif status == "failed" and opt != fallback_opt and result is not None and \
+            used_opt = fallback_opt
+        else:
+            used_opt = opt
+        if status == "failed" and result is not None and compiler_crashed(result):
+            # 2026-12-04: clang crashed once while parsing a file it built fine before (memory under 16 parallel
+            # compiles): the same flags once more first, so one hiccup neither stops the build nor slows the game
+            with lock:
+                print(f"  RETRY: {src.name}: the compiler crashed at {used_opt}; once more")
+            status, result = compile_one(src, used_opt)
+        if status == "failed" and used_opt != fallback_opt and result is not None and \
                 compiler_crashed(result):
             # MSVC internal compiler error / out of heap: a compiler problem
             # with optimising this file, not a bug in it.  Build it unoptimised.
@@ -593,6 +615,7 @@ def main() -> int:
             cmd = [str(lld_link), "/nologo", "@" + str(rsp), "/OUT:" + str(exe), *[a for a in libs if a != "/link"],
                    "/opt:lldltojobs=all", "/lldltocache:" + str(WORK / "lto_cache"),
                    "/lldltocachepolicy:cache_size_bytes=3g:prune_after=168h"]
+            # not -O3 (2026-12-04): with ThinLTO the exe grew to 2.17 GB, over Windows' 2 GB limit for a program
     else:
         cmd = tool.link_cmd(objects, exe)
     result = run(cmd, tool.env)

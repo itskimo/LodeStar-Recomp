@@ -66,8 +66,12 @@ static const CfgMeta metas[] = {
     {"BIND_SKIP", "1", "0|1", RESTART}, {"SHADER_MEMO", "1", "0|1", RESTART}, {"PIPE_MEMO", "1", "0|1", RESTART},
     {"TEX_MEMO", "1", "0|1", RESTART},
     {"DESC_TEMPLATE", "1", "0|1", RESTART},
-    {"PUSH_SKIP", "1", "0|1", RESTART}, {"SPLIT_DRAWS", "64", "0..1000", RESTART},
-    {"SPLIT_US", "1000", "0..20000", RESTART},
+    /* [port] split the replay's command buffers finer (original 64 draws / 1000 us): the game waits for the GPU once a
+     * frame for everything it just submitted, so an earlier GPU start shortens that wait (city 1.6 -> 1.1 ms a frame).
+     * 2026-12-05, RTX 5070, multi-core: city 118.6 -> 130 fps, village 171 -> 179, village at default settings
+     * 187 -> 208; 8 draws / no time limit was slower again (121.6: the splits cost the render thread more) */
+    {"PUSH_SKIP", "1", "0|1", RESTART}, {"SPLIT_DRAWS", "16", "0..1000", RESTART},
+    {"SPLIT_US", "250", "0..20000", RESTART},
     {"VK_VALIDATION", "0", "0|1", RESTART}, {"VK_DYN_VERTEX", "", "0|1", RESTART},
     {"VK_DYN_A2C", "", "0|1", RESTART}, {"VK_SUBGROUP_PIN", "1", "0|1", RESTART},
     {"TRACE", "", NULL, RESTART}, {"FLIGHT", "0", "0|1", RESTART}, {"FLIGHT_SPIKE_MS", "100", "0..60000", RESTART},

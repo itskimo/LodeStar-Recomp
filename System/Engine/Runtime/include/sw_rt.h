@@ -280,6 +280,46 @@ static SW_FORCEINLINE void sw_inl_storev(SwCpu *c, u64 a, sw_v128 v, unsigned n)
 #define sw_storev(c, a, v, n) sw_inl_storev((c), (a), (v), (n))
 #endif
 
+/* ---------------- C library functions of the game, run natively ----------------
+ * swrecomp (pipeline/recompile.py NATIVE_LIBC) gives the game's own memcpy / memmove / memset / memcmp / strlen
+ * (exports of its modules) these bodies instead of the recompiled Arm code: same arguments (x0-x2) and result
+ * (x0), every other register untouched (the Arm ABI lets them change).  A guest address is the host address
+ * (SW_INL_OK above); SW_MEM_CHECKED builds go byte by byte through the checked accesses. 2026-12-04: the
+ * recompiled sdk memcpy alone was 2.2 % of the game thread. */
+#if !defined(SW_RT_IMPL)
+#if defined(SW_MEM_CHECKED)
+static void sw_nat_memmove(SwCpu *c)
+{
+    u64 d = c->x[0], s = c->x[1], n = c->x[2];
+    if (d <= s) { for (u64 i = 0; i < n; i++) sw_store8(c, d + i, sw_load8(c, s + i)); }
+    else { for (u64 i = n; i-- > 0;) sw_store8(c, d + i, sw_load8(c, s + i)); }
+}
+static void sw_nat_memset(SwCpu *c) { for (u64 i = 0; i < c->x[2]; i++) sw_store8(c, c->x[0] + i, c->x[1]); }
+static void sw_nat_memcmp(SwCpu *c)
+{
+    s64 r = 0;
+    for (u64 i = 0; i < c->x[2] && !r; i++) r = (s64)sw_load8(c, c->x[0] + i) - (s64)sw_load8(c, c->x[1] + i);
+    c->x[0] = (u64)r;
+}
+static void sw_nat_strlen(SwCpu *c) { u64 n = 0; while (sw_load8(c, c->x[0] + n)) n++; c->x[0] = n; }
+#else
+static SW_FORCEINLINE void sw_nat_memmove(SwCpu *c)
+{
+    memmove((void *)(uintptr_t)c->x[0], (const void *)(uintptr_t)c->x[1], (size_t)c->x[2]);
+}
+static SW_FORCEINLINE void sw_nat_memset(SwCpu *c)
+{
+    memset((void *)(uintptr_t)c->x[0], (int)(u8)c->x[1], (size_t)c->x[2]);
+}
+static SW_FORCEINLINE void sw_nat_memcmp(SwCpu *c)
+{
+    c->x[0] = (u64)(s64)memcmp((const void *)(uintptr_t)c->x[0], (const void *)(uintptr_t)c->x[1], (size_t)c->x[2]);
+}
+static SW_FORCEINLINE void sw_nat_strlen(SwCpu *c) { c->x[0] = (u64)strlen((const char *)(uintptr_t)c->x[0]); }
+#endif
+#define sw_nat_memcpy sw_nat_memmove      /* overlapping copies stay correct */
+#endif
+
 /* ---------------- exclusive monitor (LDXR / STXR, LDXP / STXP) ----------------
  * The exclusive store succeeds (status 0) only if the location still holds the
  * value the exclusive load read, checked and written atomically (compare and

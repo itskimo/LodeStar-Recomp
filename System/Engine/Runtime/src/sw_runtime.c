@@ -647,6 +647,27 @@ uint64_t sw_reserve_chunk(void)
     if (chunk == (u64)-1) { const char *e = getenv("SW_RESERVE_CHUNK_MB"); chunk = e ? (atoi(e) > 0 ? (u64)atoi(e) << 20 : 0) : 256ull << 20; }
     return chunk;
 }
+/* Host memory below 2^39 that is not the guest's (there before the reservation, or a block a reservation did not
+ * get): QueryMemory reports it as used, so the game never places its memory there.  2026-12-05: nn::os put its
+ * virtual address area at a random address that looked free; a host allocation sat at 0x180ce00000 inside it and
+ * the first commit there ended the game at start-up ("occupied by host memory"). */
+static struct { u64 lo, hi; } g_host_hole[64];
+static int g_host_hole_n;
+static void host_hole_add(u64 lo, u64 hi)
+{
+    if (hi <= lo) return;
+    if (g_host_hole_n && g_host_hole[g_host_hole_n - 1].hi >= lo) {   /* touches the previous one: extend it */
+        if (hi > g_host_hole[g_host_hole_n - 1].hi) g_host_hole[g_host_hole_n - 1].hi = hi;
+        return;
+    }
+    if (g_host_hole_n < (int)(sizeof g_host_hole / sizeof g_host_hole[0])) {
+        g_host_hole[g_host_hole_n].lo = lo;
+        g_host_hole[g_host_hole_n].hi = hi;
+        g_host_hole_n++;
+    } else if (hi > g_host_hole[g_host_hole_n - 1].hi) {   /* full: the last one grows (more reported used, never less) */
+        g_host_hole[g_host_hole_n - 1].hi = hi;
+    }
+}
 static void mem_reserve_guest_space(void)
 {
     u64 a = 0x10000;
@@ -668,15 +689,20 @@ static void mem_reserve_guest_space(void)
                 if (VirtualAlloc((void *)(uintptr_t)s, (SIZE_T)(e2 - s), MEM_RESERVE | MEM_WRITE_WATCH, PAGE_NOACCESS)) {
                     g_guest_reserved += e2 - s;
                     blocks++;
+                } else {
+                    host_hole_add(s, e2);   /* taken meanwhile (another thread): not the guest's */
                 }
                 s = e2;
             }
+        } else {
+            host_hole_add(base & ~0xFFFFull, (end + 0xFFFF) & ~0xFFFFull);   /* host memory already there */
         }
         if (end <= a) break;
         a = end;
     }
     sw_report("memory: guest addresses are host addresses; reserved %llu GB below 2^39 in %d block(s); "
-              "exe at %p\n", (unsigned long long)(g_guest_reserved >> 30), blocks, (void *)GetModuleHandleW(NULL));
+              "exe at %p; %d host region(s) below 2^39 kept from the game\n", (unsigned long long)(g_guest_reserved >> 30),
+              blocks, (void *)GetModuleHandleW(NULL), g_host_hole_n);
 }
 #endif
 
@@ -2506,7 +2532,7 @@ static void sw_svc_locked(SwCpu *c, u32 imm)
          * It used to always fail, and nn::os's ThreadManager (which queries
          * its own stack to learn the main thread's stack bounds) aborted. */
         typedef struct { u64 lo, hi; u32 type, perm; } Region;
-        Region r[96];
+        Region r[96 + 64];
         int n = 0;
         u64 addr = c->x[2];
         for (u32 mi = 0; mi < sw_module_count && n < 56; mi++) {
@@ -2526,6 +2552,10 @@ static void sw_svc_locked(SwCpu *c, u32 imm)
         r[n++] = (Region){SW_THREAD_BASE, SW_THREAD_BASE + SW_THREAD_SIZE, 0xC, 3};
         r[n++] = (Region){SW_ELF_TLS_BASE, SW_ELF_TLS_BASE + SW_ELF_TLS_SIZE, 0xC, 3};
         r[n++] = (Region){0x80000000ull, 0x80000000ull + 512ull * 1024 * 1024, 5, 3};   /* heap */
+#if defined(_WIN32)
+        for (int k = 0; k < g_host_hole_n; k++)   /* host memory: inaccessible to the game (state 0x10) */
+            r[n++] = (Region){g_host_hole[k].lo, g_host_hole[k].hi, 0x10, 0};
+#endif
         u64 lo = 0, hi = 0x8000000000ull;   /* 39-bit address space */
         u32 type = 0, perm = 0;
         for (int i = 0; i < n; i++) {

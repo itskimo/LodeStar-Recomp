@@ -23,6 +23,21 @@ env.update({"SW_AUTO_A": "20,2.5", "SW_SWKBD_ANSWER": "Test", "SW_INPUT": "scrip
             # user's game. BENCH_PRIORITY=normal keeps the normal CPU priority (default below normal).
             "SW_BACKGROUND_WINDOW": "1"})
 env.setdefault("SW_AUDIO_VOLUME", "0")   # silent: an off-screen test must not play sound (ENV SW_AUDIO_VOLUME=.. to hear it)
+# the launcher's default CPU mode (launcher.py cpu_env "multi", "auto" cores), so a bench measures what the player
+# gets. 2026-12-05: the benches before ran single-core (no SW_MULTICORE), slower than the game as played.
+# SW_MULTICORE=0 measures the single-core mode.
+env.setdefault("SW_MULTICORE", "1")
+if not env.get("SW_ROMFS"):   # the launcher's game files (Settings/config.json romfs_dir), as Play passes them
+    try:
+        import json
+        _cfg = json.loads((OUT.parents[2] / "Settings" / "config.json").read_text(encoding="utf-8"))
+        if _cfg.get("romfs_dir"):
+            env["SW_ROMFS"] = _cfg["romfs_dir"]
+    except (OSError, ValueError):
+        pass
+if env["SW_MULTICORE"] == "1":
+    env.setdefault("SW_CORE_PIN", "0")
+    env.setdefault("SW_CORES", str(max(3, min(16, os.cpu_count() or 4))))
 low = os.environ.get("BENCH_PRIORITY", "low") != "normal"
 affinity = 0
 for kv in sys.argv[3:]:

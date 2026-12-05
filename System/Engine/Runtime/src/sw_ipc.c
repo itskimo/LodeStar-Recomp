@@ -1468,7 +1468,9 @@ static int handle_specific(IpcCtx *x)
             x->result = 0x680;                                   /* no message */
             return 1;
         }
-        if (getenv("SW_RT_TRACE") && (x->cmd == 5 || x->cmd == 6 || x->cmd == 60)) {   /* who asks (resolution RE) */
+        static int rt_trace = -1;                        /* read once: this runs on every service call */
+        if (rt_trace < 0) rt_trace = getenv("SW_RT_TRACE") != NULL;
+        if (rt_trace && (x->cmd == 5 || x->cmd == 6 || x->cmd == 60)) {   /* who asks (resolution RE) */
             u64 fp = x->c->x[29], r[6] = {0};
             for (int i = 0; i < 6 && fp && !(fp & 7); i++) { r[i] = sw_load64(x->c, fp + 8); fp = sw_load64(x->c, fp); }
             sw_report("[rt] am cmd %u lr %llx chain %llx %llx %llx %llx %llx %llx\n", x->cmd,
