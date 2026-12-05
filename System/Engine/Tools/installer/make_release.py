@@ -197,7 +197,7 @@ def main() -> int:
     # SHA256SUMS.txt: every file of the release, so a download can be checked (certutil -hashfile <file> SHA256)
     sums = out / "SHA256SUMS.txt"
     sums.write_text("".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in (setup, zpath, upath)),
-                    encoding="utf-8")
+                    encoding="utf-8", newline="\n")   # LF: `sha256sum -c` reads it too (0.1.5 had CRLF)
     print(f"wrote {sums}")
     if a.publish:
         notes += ("\n\nSHA-256 of every file: SHA256SUMS.txt (check a download with "
