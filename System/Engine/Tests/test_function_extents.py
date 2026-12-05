@@ -16,6 +16,7 @@ EXEFS = ROOT / "build_work/exefs_100"
 WORK = ROOT / "Build/Cache" / "modules"
 
 
+@unittest.skipUnless((EXEFS / "main").is_file(), "needs the game's ExeFS in build_work/exefs_100 (not in the repository)")
 class FunctionExtentTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

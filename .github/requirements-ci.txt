@@ -1,0 +1,4 @@
+# Python packages the tests need on GitHub's runners (Dependabot keeps them current)
+pytest==9.2.0
+capstone==5.0.9
+pillow==13.0.0

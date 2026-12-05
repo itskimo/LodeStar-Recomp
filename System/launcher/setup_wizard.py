@@ -32,7 +32,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 STEPS = ("Controller", "Settings", "Game files", "Build", "Done")
 
 # ---- what the build needs, and how winget installs it (pc_check.py, shared with the launcher's Easy Build) ------
-from pc_check import WINGET, has_avx2, winget_cmd  # noqa: E402,F401  (kept importable from here)
+from pc_check import SOURCE, WINGET, has_avx2, winget_cmd  # noqa: E402,F401  (kept importable from here)
 
 
 def check_pc() -> list[dict]:
@@ -194,6 +194,10 @@ class Wizard:
                      fg=self.c["good"] if r["ok"] else self.c["error"]).pack(side="left")
             self.label(line, r["name"], size=11, weight=600).pack(side="left")
             self.label(line, "   " + r["detail"], size=10, muted=True).pack(side="left")
+            if not r["ok"] and r["fix"] in SOURCE:   # what would be installed, and from where
+                src = tk.Frame(self.pc_box, bg=self.T["canvas"])
+                src.pack(fill="x")
+                self.label(src, "      from " + SOURCE[r["fix"]], size=9, muted=True).pack(side="left")
         missing = [r for r in rows if not r["ok"] and r["fix"]]
         hard = [r for r in rows if not r["ok"] and not r["fix"]]
         if hard:

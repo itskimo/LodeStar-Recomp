@@ -20,6 +20,14 @@ WINGET = {
     "dotnet": ["Microsoft.DotNet.Runtime.10"],
     "vulkan": ["KhronosGroup.VulkanSDK"],
 }
+# Where each tool comes from, shown before anything is installed (setup wizard, Easy Build) and in SECURITY.md.
+# winget downloads the publisher's own installer and checks it against the SHA-256 in Microsoft's winget catalogue.
+SOURCE = {
+    "msvc": "Microsoft (winget Microsoft.VisualStudio.BuildTools, from Microsoft's download servers)",
+    "llvm": "the LLVM project (winget LLVM.LLVM, from github.com/llvm/llvm-project releases)",
+    "dotnet": "Microsoft (winget Microsoft.DotNet.Runtime.10, from dotnet.microsoft.com)",
+    "vulkan": "LunarG for Khronos (winget KhronosGroup.VulkanSDK, from sdk.lunarg.com)",
+}
 
 
 def has_avx2() -> bool:

@@ -5,7 +5,7 @@
 <h1 align="center">LodeStar</h1>
 
 <p align="center">
-  Pokémon Legends: Arceus (version 1.0.0) as a native Windows program, built from your own game dump.
+  Pokémon Legends: Arceus (versions 1.0.0 and 1.1.1) as a native Windows program, built from your own game dump.
 </p>
 
 ---
@@ -34,7 +34,10 @@ New here? The illustrated walkthrough is in **[docs/TUTORIAL.md](docs/TUTORIAL.m
 | Version | Status |
 |---|---|
 | 1.0.0 (base game) | ✅ Supported |
-| 1.1.1 (latest update) | 🚧 In progress: a preview is coming |
+| 1.1.1 (latest update) | ✅ Supported (from the next release; in the source code now) |
+
+The launcher recognises the version of your dump and builds the game for it. Each version comes with its own
+speed profile, so the build is fully optimised without any extra step.
 
 ### Requirements
 
@@ -79,7 +82,7 @@ Default keyboard: A = Enter/Space/K, B = Backspace/L, X = I, Y = J, L = Q, R = E
 |---|---|
 | F1, or Minus + Plus together | settings menu (Display, World, Sound, Controls, Game, Debug) |
 | F2 | mouse camera on / off |
-| F3 / F10 | FPS counter / performance overlay |
+| F3 or F10 | performance counter: off → frame rate → compact → detailed |
 | F4 | mods menu |
 | F9 | record an input route (for benchmarks) |
 | F11 | fullscreen |
@@ -92,6 +95,22 @@ stands in for the Switch's operating system (memory, threads, kernel calls, serv
 game's NVN graphics calls are translated to Vulkan, its shaders with the Ryujinx shader compiler.
 
 Details, build switches and tools: [docs/DEVELOPING.md](docs/DEVELOPING.md).
+
+## Performance
+
+- Leave **Options → Emulated CPU cores** on **auto** (all of your CPU's threads). Fewer cores are slower: on a
+  16-thread CPU, 8 cores gave 157 fps and auto 180 in the same scene.
+- **CPU mode: multi** (the default) runs the game's threads in parallel. *single* is only a fallback.
+- Measured on an RTX 5070 at a 240 fps limit, with 2x render scale and maximum draw distance: about 180 fps in the
+  village, 200+ in the wild, 130 in the busiest spot of Jubilife.
+
+## Security and trust
+
+- What the installer and the launcher install, download and send (no telemetry, no administrator rights for LodeStar
+  itself): **[SECURITY.md](SECURITY.md)**. Security problems can be reported privately there.
+- Every change per release: **[CHANGELOG.md](CHANGELOG.md)**. Releases come with `SHA256SUMS.txt` and are never
+  replaced once published. The source code of a release is its git tag.
+- Every push runs the tests, GitHub's CodeQL code scanning and a check that no game file is ever in the repository.
 
 ## Help, bugs and ideas
 

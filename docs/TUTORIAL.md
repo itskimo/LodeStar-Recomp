@@ -39,7 +39,7 @@ Nothing is emulated: the game's code is translated ahead of time and compiled fo
 
 ## 1. Dump your game
 
-You need the **base game, version 1.0.0** (without updates), as two already-extracted folders:
+You need the game as **version 1.0.0** (the base game) or **1.1.1** (with the update applied; supported from the release after 0.1.4), as two already-extracted folders:
 
 | Folder | Holds |
 |---|---|
@@ -157,7 +157,7 @@ Start **LodeStar** from the Start menu or the desktop.
 |---|---|
 | **F1** or **Minus + Plus** | settings menu: frame rate, resolution, frame generation, distances, sound, controls |
 | **F2** | mouse camera on / off |
-| **F3** / **F10** | FPS counter / performance overlay |
+| **F3** or **F10** | performance counter: off → frame rate → compact → detailed |
 | **F4** | mods menu |
 | **F11** | fullscreen |
 

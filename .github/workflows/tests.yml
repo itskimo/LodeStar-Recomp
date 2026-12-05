@@ -1,0 +1,25 @@
+# The Python tests on every push and pull request. Tests that need the game's files skip themselves here (the game
+# is never in the repository); everything else runs.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install test packages
+        run: python -m pip install -r .github/requirements-ci.txt
+      - name: Run the tests
+        working-directory: System
+        run: python -m pytest Engine/Tests tests -q

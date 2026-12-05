@@ -98,10 +98,33 @@ def update_kind(version: str) -> tuple[str, int, str]:
     return updater.kind_of_change(changed), len(changed), prev
 
 
+def changelog_notes(version: str) -> str:
+    """The section "## <version>" of CHANGELOG.md (up to the next "## "), '' when there is none."""
+    try:
+        text = (PROJECT / "CHANGELOG.md").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    out, on = [], False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            if on:
+                break
+            on = line[3:].split()[0].strip("[]v") == version if line[3:].split() else False
+            continue
+        if on:
+            out.append(line)
+    return "\n".join(out).strip()
+
+
 def publish(version: str, out: Path, files: list[Path], notes: str, public: Path) -> int:
     if not GH.is_file():
         sys.exit("the GitHub CLI is missing (winget install GitHub.cli, then gh auth login)")
     tag = f"v{version}"
+    if public.resolve() == PROJECT.resolve() or PROJECT.resolve() in public.resolve().parents:
+        sys.exit(f"--public {public} is this project folder (or inside it): it would be wiped. Give a separate clone.")
+    # a published release is never changed: no files replaced or added afterwards (release policy, SECURITY.md)
+    if subprocess.run([str(GH), "release", "view", tag, "--repo", REPO], capture_output=True).returncode == 0:
+        sys.exit(f"{tag} is already released: a release is never replaced. Bump System/VERSION for a new one.")
     if tag not in git("tag", "--list", tag).split():
         git("tag", "-a", tag, "-m", f"LodeStar {version}")
     # the public copy: exactly the committed files of this release (no history from here)
@@ -125,9 +148,6 @@ def publish(version: str, out: Path, files: list[Path], notes: str, public: Path
             sys.exit(f"push of {ref} failed: {r.stderr.strip()[:400]}")
     r = subprocess.run([str(GH), "release", "create", tag, *map(str, files), "--repo", REPO, "--title",
                         f"LodeStar {version}", "--notes", notes], capture_output=True, text=True)
-    if r.returncode != 0 and "already exists" in r.stderr:
-        r = subprocess.run([str(GH), "release", "upload", tag, *map(str, files), "--repo", REPO, "--clobber"],
-                           capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit(f"gh release failed: {r.stderr.strip()[:400]}")
     print(f"published {tag}: {r.stdout.strip()}")
@@ -168,14 +188,21 @@ def main() -> int:
     import hashlib
     import json
     kind, nchanged, prev = update_kind(a.version)
-    notes = a.notes or (f"Changes since {prev}: {nchanged} files." if prev else "First release.")
+    notes = a.notes or changelog_notes(a.version) or (f"Changes since {prev}: {nchanged} files." if prev else "First release.")
     manifest = {"version": a.version, "kind": kind, "notes": notes, "zip": zpath.name,
                 "sha256": hashlib.sha256(zpath.read_bytes()).hexdigest(), "previous": prev, "files_changed": nchanged}
     upath = out / "update.json"
     upath.write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
     print(f"wrote {upath}: kind {kind}" + (f" ({nchanged} files changed since {prev})" if prev else " (first release)"))
+    # SHA256SUMS.txt: every file of the release, so a download can be checked (certutil -hashfile <file> SHA256)
+    sums = out / "SHA256SUMS.txt"
+    sums.write_text("".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in (setup, zpath, upath)),
+                    encoding="utf-8")
+    print(f"wrote {sums}")
     if a.publish:
-        return publish(a.version, out, [setup, zpath, upath], notes, Path(a.public))
+        notes += ("\n\nSHA-256 of every file: SHA256SUMS.txt (check a download with "
+                  "`certutil -hashfile <file> SHA256`). Source code of exactly this release: the tag v" + a.version + ".")
+        return publish(a.version, out, [setup, zpath, upath, sums], notes, Path(a.public))
     return 0
 
 

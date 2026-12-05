@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "Engine" / "Source"))
 from swrecomp.formats.exefs import open_exefs  # noqa: E402
 
 
+@unittest.skipUnless((ROOT / "build_work/exefs_100" / "main").is_file(), "needs the game's ExeFS in build_work/exefs_100 (not in the repository)")
 class LoaderTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

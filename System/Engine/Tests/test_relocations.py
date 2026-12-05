@@ -20,6 +20,7 @@ R_AARCH64_JUMP_SLOT = 1026
 R_AARCH64_ABS64 = 257
 
 
+@unittest.skipUnless((EXEFS / "main").is_file(), "needs the game's ExeFS in build_work/exefs_100 (not in the repository)")
 class RelocationTypeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

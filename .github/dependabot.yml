@@ -1,0 +1,11 @@
+# Dependabot: a pull request when an action of the workflows or a test package has an update or a security fix.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /.github
+    schedule:
+      interval: weekly

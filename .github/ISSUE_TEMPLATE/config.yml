@@ -3,3 +3,6 @@ contact_links:
   - name: Questions, help and showing off
     url: https://github.com/itskimo/LodeStar-Recomp/discussions
     about: Setup help, performance tips, screenshots and ideas go to Discussions.
+  - name: Report a security problem (private)
+    url: https://github.com/itskimo/LodeStar-Recomp/security/advisories/new
+    about: Please don't post security problems publicly - this sends a private report (see SECURITY.md).

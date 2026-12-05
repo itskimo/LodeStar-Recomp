@@ -17,8 +17,9 @@ Players do not need any of this: the launcher (`LodeStar.exe`) runs the same ste
     # 3. Run (from build_work/out: the exe loads images/*.bin next to itself)
     cd build_work/out && "./LodeStar Game.exe" --real-start --max-dispatch 0
 
-The game code must be version 1.0.0 (build id `7FCAD279539DE183...`): the frame-rate, distance and other hooks are
-made for it. The launcher's **Import game files** checks the version.
+The game code must be version 1.0.0 (build id `7FCAD279539DE183...`) or 1.1.1 (`AEE8F150DDA1B5A8...`): the
+frame-rate, distance and other hooks are made for them (1.1.1's addresses: `sw_hooks.c` kMain111). The launcher's
+**Import game files** checks the version, and Play refuses a built game that doesn't match the game files.
 
 ### Speed profile (PGO, profile-guided optimisation)
 
@@ -91,7 +92,8 @@ Rules:
 Tools (`pip install capstone unicorn` for the analysis ones):
 
     Engine/Tools/bench.py <name> <secs> ROUTE=bench_routes/<route> [AFFINITY=<hex>] [ENV=VAL ...]
-        replays a recorded route (F9 in the game records one) on a save copy; AFFINITY limits the CPUs (weak-PC test)
+        replays a recorded route (F9 in the game records one) on a save copy; AFFINITY limits the CPUs (weak-PC test).
+        Runs multi-core like the launcher (SW_MULTICORE=0 for single-core) with the launcher's game files
     Engine/Tools/ft_summary.py <SW_FRAMETIME_LOG files>   avg, p50-p99.9, 1%/0.1% lows, slow-frame counts
     Engine/Tools/prof_threads.py <SW_PROFILE_OUT file>    per-thread profile of a SW_PROFILE=all run
     Engine/Tools/difftest.py                              sampled instructions: Unicorn vs generated C
