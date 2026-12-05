@@ -495,7 +495,7 @@ void draw_settings(float scale)
         snprintf(g_modio_key, sizeof g_modio_key, "%s", s.modio_key.c_str());
         snprintf(g_modio_game, sizeof g_modio_game, "%s", s.modio_game_id.c_str());
         snprintf(g_nexus_domain, sizeof g_nexus_domain, "%s", s.nexus_game_domain.c_str());
-        snprintf(g_gb_game, sizeof g_gb_game, "https://gamebanana.com/games/%s", s.gamebanana_game_id.c_str());
+        snprintf(g_gb_game, sizeof g_gb_game, "gamebanana.com/games/%s", s.gamebanana_game_id.c_str());
         snprintf(g_target, sizeof g_target, "%s", s.target_version.c_str());
         std::string r;
         for (auto &x : s.github_repos) r += x + "\n";

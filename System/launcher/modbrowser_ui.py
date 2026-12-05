@@ -39,7 +39,7 @@ NOTICE = ("Mods are made by third parties. They are not checked by this project,
           "the mod's page, and never installs programs or scripts. Code patches (most \"60 FPS\" / camera patches) "
           "cannot work in this recompiled game and are skipped.")
 GB_GAME = "15053"                                # Pokemon Legends: Arceus on GameBanana, built in: no setup
-GB_LINK = "https://gamebanana.com/games/"
+GB_LINK = "gamebanana.com/games/"            # shown without https:// (user 2026-12-05)
 SETTING_KEYS = ("gamebanana_game_id", "nexus_api_key", "nexus_game_domain", "modio_api_key", "modio_game_id")
 
 

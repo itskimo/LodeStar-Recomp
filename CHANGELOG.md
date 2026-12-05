@@ -6,7 +6,7 @@ listed with their SHA-256 in `SHA256SUMS.txt` on the release page (from 0.1.5 on
 
 ## 0.1.5.1 - 2026-12-05
 
-- Mod browser: GameBanana works without any setup (Legends: Arceus is built in). The setting is now a link, and a
+- Mod browser: GameBanana works without any setup (Legends: Arceus is built in). The setting shows the game's page (gamebanana.com/games/15053), and a
   pasted gamebanana.com/games/... link works too. Checked against the live GameBanana API.
 - Frame generation: the FPS counter showed the multiplier twice (90 fps at 2x read 360; now 180, "game 90 + gen 2x").
 
