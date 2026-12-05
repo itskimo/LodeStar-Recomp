@@ -98,7 +98,8 @@ struct BrowserSettings {
     bool check_updates = false;         // background update check when the browser opens / at start
     bool notice_shown = false;          // the one-time third-party notice
     bool only_compatible = true;        // filter "Only compatible with the target version"
-    std::string nexus_key, modio_key, modio_game_id, nexus_game_domain, gamebanana_game_id;
+    std::string nexus_key, modio_key, modio_game_id, nexus_game_domain;
+    std::string gamebanana_game_id = "15053";   // Pokemon Legends: Arceus, https://gamebanana.com/games/15053 (built in)
     std::string target_version = "1.0.0";   // the game version this recomp was built from (no control.nacp in the dump)
     std::vector<std::string> github_repos;   // "owner/repo": the ones searched (built-in + added, the launcher's Repos window)
     std::vector<std::pair<std::string, std::string>> github_names;   // repo -> the name the player gave it

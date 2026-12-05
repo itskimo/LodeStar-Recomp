@@ -38,6 +38,8 @@ NOTICE = ("Mods are made by third parties. They are not checked by this project,
           "risk. The explorer only talks to the sources you switch on, always credits the author and links back to "
           "the mod's page, and never installs programs or scripts. Code patches (most \"60 FPS\" / camera patches) "
           "cannot work in this recompiled game and are skipped.")
+GB_GAME = "15053"                                # Pokemon Legends: Arceus on GameBanana, built in: no setup
+GB_LINK = "https://gamebanana.com/games/"
 SETTING_KEYS = ("gamebanana_game_id", "nexus_api_key", "nexus_game_domain", "modio_api_key", "modio_game_id")
 
 
@@ -1062,7 +1064,8 @@ class BrowsePanel:
     # ================================================================== settings (a dialog; rarely used)
     def _merged_settings(self, st: dict) -> dict:
         d = {"sources": {"gamebanana": True, "nexus": False, "modio": False, "github": True}, "check_updates": False,
-             "notice_shown": False, "only_compatible": True, "target_version": "1.0.0", "github_repos": []}
+             "notice_shown": False, "only_compatible": True, "target_version": "1.0.0", "github_repos": [],
+             "gamebanana_game_id": GB_GAME}
         d.update({k: v for k, v in st.items() if k != "sources"})
         d["sources"].update(st.get("sources", {}))
         return d
@@ -1241,7 +1244,8 @@ class BrowsePanel:
             1, P["muted"], ui.F(9), 2)
         on = {k: tk.BooleanVar(value=bool(st["sources"].get(k))) for k in ("gamebanana", "nexus", "modio", "github")}
         val = {k: tk.StringVar(value=str(st.get(k, ""))) for k in SETTING_KEYS}
-        rows = [("gamebanana", "GameBanana", [("gamebanana_game_id", "Game id (the number in gamebanana.com/games/<id>)", False)]),
+        val["gamebanana_game_id"].set(GB_LINK + (st.get("gamebanana_game_id") or GB_GAME))   # shown as its link
+        rows = [("gamebanana", "GameBanana", [("gamebanana_game_id", "Game page link (Legends: Arceus is built in)", False)]),
                 ("nexus", "Nexus Mods", [("nexus_api_key", "Personal API key (nexusmods.com > Site preferences > API)", True),
                                          ("nexus_game_domain", "Game domain (the name in nexusmods.com/<domain>/mods)", False)]),
                 ("modio", "mod.io (optional)", [("modio_api_key", "API key", True), ("modio_game_id", "Game id", False)]),
@@ -1289,8 +1293,8 @@ class BrowsePanel:
             st["sources"] = {k: bool(v.get()) for k, v in on.items()}
             for k in SETTING_KEYS:
                 st[k] = val[k].get().strip()
-            nums = re.findall(r"\d+", st["gamebanana_game_id"])       # a pasted address: its number
-            st["gamebanana_game_id"] = nums[-1] if nums else ""
+            nums = re.findall(r"\d+", st["gamebanana_game_id"])       # a pasted link: its number; empty: built in
+            st["gamebanana_game_id"] = nums[-1] if nums else GB_GAME
             mbc.apply_repo_rows(st, rows_box["rows"], builtin)
             st["check_updates"] = bool(upd.get())
             st["target_version"] = tv.get().strip() or "1.0.0"

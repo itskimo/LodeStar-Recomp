@@ -4,6 +4,12 @@ Every release of LodeStar, newest first. The release script (`System/Engine/Tool
 section of a version as its release notes. Each release's source code is the git tag `v<version>`; its files are
 listed with their SHA-256 in `SHA256SUMS.txt` on the release page (from 0.1.5 on).
 
+## Unreleased
+
+- Mod browser: GameBanana works without any setup (Legends: Arceus is built in). The setting is now a link, and a
+  pasted gamebanana.com/games/... link works too. Checked against the live GameBanana API.
+- Frame generation: the FPS counter showed the multiplier twice (90 fps at 2x read 360; now 180, "game 90 + gen 2x").
+
 ## 0.1.5 - 2026-12-05
 
 Speed

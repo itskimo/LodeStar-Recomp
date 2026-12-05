@@ -5,9 +5,8 @@
 //   mod.io      written against the official REST docs (docs.mod.io: introduction, get-mods, filtering, sorting,
 //               pagination, rate limiting, mod object); NOT checked against the live API (no key in this session)
 //   GitHub      checked live 2026-11-25: repository file lists (git/trees) + releases, see GithubSource
-//   GameBanana  UNVERIFIED AGAINST THE LIVE API: its apiv11 documentation page was empty when read and the documented
-//               legacy API has no field list; the apiv11 calls below follow the public site's API from memory and are
-//               parsed defensively (every field optional).  Errors are shown in the tab, never fatal.
+//   GameBanana  checked live 2026-12-05: Mod/Index (all four sorts), Util/Search/Results and Mod/<id>/ProfilePage
+//               with Legends: Arceus (game 15053, built in): every field read below is there; fields stay optional.
 //   Nexus Mods  UNVERIFIED AGAINST THE LIVE API: the v1 REST reference was not reachable (HTTP 404); the endpoints
 //               below follow the public v1 API from memory.  Personal API key only, as Nexus' acceptable-use policy
 //               allows for personal use; downloads without premium open the mod's page in the browser.
@@ -46,14 +45,15 @@ bool settings_load(const std::string &path, BrowserSettings *s)
     if (trim(s->nexus_game_domain).empty()) s->nexus_game_domain = "pokemonlegendsarceus";   // this game on Nexus Mods
     s->modio_key = J["modio_api_key"].str();
     s->modio_game_id = J["modio_game_id"].str();
-    // the number only: a pasted address ("https://gamebanana.com/games/15053") gives its last run of digits
+    // the number only: a pasted address ("https://gamebanana.com/games/15053") gives its last run of digits; empty or
+    // missing: Legends: Arceus (15053), built in - GameBanana works without any setup
     {
         std::string g = J["gamebanana_game_id"].str(), num;
         for (size_t i = g.size(); i-- > 0;) {
             if (isdigit((unsigned char)g[i])) num.insert(num.begin(), g[i]);
             else if (!num.empty()) break;
         }
-        s->gamebanana_game_id = num;
+        s->gamebanana_game_id = num.empty() ? "15053" : num;
     }
     s->github_repos.clear();
     for (const auto &r : J["github_repos"].a) if (r->t == Json::Str && !r->s.empty()) s->github_repos.push_back(r->s);
@@ -928,7 +928,7 @@ std::unique_ptr<ModSource> make_github_source(const BrowserSettings &s, const st
     return std::unique_ptr<ModSource>(new GithubSource(s, cache));
 }
 
-// ================================================================== GameBanana (UNVERIFIED, see the top)
+// ================================================================== GameBanana (checked live 2026-12-05, see the top)
 
 class GamebananaSource : public ModSource {
     BrowserSettings s_;
@@ -963,7 +963,7 @@ public:
     GamebananaSource(const BrowserSettings &s, const std::string &cache) : s_(s) { cache_.dir = join(cache, "gamebanana"); }
     const char *id() const override { return "gamebanana"; }
     const char *title() const override { return "GameBanana"; }
-    bool verified() const override { return false; }
+    bool verified() const override { return true; }
     bool available(std::string *why) const override
     {
         if (!s_.gamebanana) { *why = "GameBanana is off (settings)"; return false; }

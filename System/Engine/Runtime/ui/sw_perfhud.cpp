@@ -280,12 +280,14 @@ static void perfhud_counter(float s, int mode, ImFont *big, ImFont *small)
     }
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     const ImU32 white = IM_COL32(255, 255, 255, 255), soft = IM_COL32(255, 255, 255, 190);
-    // frame generation: the counter shows what reaches the screen (the game's frames x the multiplier in use,
-    // which the monitor's refresh rate may lower); compact mode names the game's own rate too
+    // frame generation: the counter shows what reaches the screen. The frame times are taken at every present,
+    // the generated pictures included (sw_menu_vk.c fps_measure, sw_framegen.c sw_fg_present), so fps already is the
+    // screen's rate: multiplying it by the multiplier again showed 360 for 90 fps at 2x (user report 2026-12-05).
+    // The game's own rate is the screen's divided by the multiplier in use (which the monitor may lower).
     int fg = sw_fg_effective();
     char num[16], l2[32], l3[32], l4[48] = "";
-    snprintf(num, sizeof num, "%.0f", fps * (fg > 1 ? fg : 1));
-    if (fg > 1) snprintf(l4, sizeof l4, "game %.0f + gen %dx", fps, fg);
+    snprintf(num, sizeof num, "%.0f", fps);
+    if (fg > 1) snprintf(l4, sizeof l4, "game %.0f + gen %dx", fps / fg, fg);
     float pad_x = 12 * s, pad_y = 8 * s, gap = 2 * s, x0 = 14 * s, y0 = 14 * s;
     float fb = big->FontSize, fs = small->FontSize;
     ImVec2 nb = big->CalcTextSizeA(fb, FLT_MAX, 0, num);

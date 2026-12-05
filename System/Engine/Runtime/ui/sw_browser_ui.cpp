@@ -483,7 +483,7 @@ void draw_detail(float scale)
 
 // ================================================================== settings
 
-char g_nexus_key[128], g_modio_key[128], g_modio_game[32], g_nexus_domain[64], g_gb_game[32], g_repos[1024], g_target[16];
+char g_nexus_key[128], g_modio_key[128], g_modio_game[32], g_nexus_domain[64], g_gb_game[128], g_repos[1024], g_target[16];
 bool g_settings_loaded;
 
 void draw_settings(float scale)
@@ -495,7 +495,7 @@ void draw_settings(float scale)
         snprintf(g_modio_key, sizeof g_modio_key, "%s", s.modio_key.c_str());
         snprintf(g_modio_game, sizeof g_modio_game, "%s", s.modio_game_id.c_str());
         snprintf(g_nexus_domain, sizeof g_nexus_domain, "%s", s.nexus_game_domain.c_str());
-        snprintf(g_gb_game, sizeof g_gb_game, "%s", s.gamebanana_game_id.c_str());
+        snprintf(g_gb_game, sizeof g_gb_game, "https://gamebanana.com/games/%s", s.gamebanana_game_id.c_str());
         snprintf(g_target, sizeof g_target, "%s", s.target_version.c_str());
         std::string r;
         for (auto &x : s.github_repos) r += x + "\n";
@@ -510,7 +510,8 @@ void draw_settings(float scale)
     ImGui::SeparatorText("GameBanana");
     ImGui::Checkbox("Use GameBanana", &s.gamebanana);
     ImGui::SetNextItemWidth(w);
-    ImGui::InputText("Game id (the number in gamebanana.com/games/<id>)", g_gb_game, sizeof g_gb_game, ImGuiInputTextFlags_CharsDecimal);
+    ImGui::InputText("Game page link", g_gb_game, sizeof g_gb_game);   // built in: Legends: Arceus; a pasted link works
+    ImGui::TextDisabled("Legends: Arceus is built in. Only change it to another game's GameBanana page.");
     ImGui::SeparatorText("Nexus Mods");
     ImGui::Checkbox("Use Nexus Mods", &s.nexus);
     ImGui::SetNextItemWidth(w);
@@ -537,7 +538,14 @@ void draw_settings(float scale)
         s.modio_key = trim(g_modio_key);
         s.modio_game_id = trim(g_modio_game);
         s.nexus_game_domain = trim(g_nexus_domain);
-        s.gamebanana_game_id = trim(g_gb_game);
+        {   // a link or a number: its last run of digits; nothing: Legends: Arceus (15053, built in)
+            std::string g = trim(g_gb_game), num;
+            for (size_t i = g.size(); i-- > 0;) {
+                if (isdigit((unsigned char)g[i])) num.insert(num.begin(), g[i]);
+                else if (!num.empty()) break;
+            }
+            s.gamebanana_game_id = num.empty() ? "15053" : num;
+        }
         s.target_version = normalize_game_version(g_target).empty() ? s.target_version : normalize_game_version(g_target);
         s.github_repos.clear();
         std::string cur;

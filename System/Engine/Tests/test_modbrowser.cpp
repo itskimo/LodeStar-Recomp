@@ -219,7 +219,8 @@ int main(int argc, char **argv)
         TabView t0 = b.tab(0);
         CHECK(t0.id == "mock" && t0.available, "tab 0 = mock");
         TabView gb = b.tab(1);
-        CHECK(gb.id == "gamebanana" && !gb.available && !gb.why.empty(), "GameBanana without a game id: %s", gb.why.c_str());
+        // GameBanana needs no setup: Legends: Arceus (gamebanana.com/games/15053) is built in
+        CHECK(gb.id == "gamebanana" && gb.available, "GameBanana works without setup: %s", gb.why.c_str());
         SearchQuery bq;
         bq.per_page = 12;
         b.search(0, bq, false);
@@ -230,9 +231,14 @@ int main(int argc, char **argv)
         b.search(0, bq, true);
         b.wait_idle();
         CHECK(b.tab(0).mods.size() == 24, "next page appended: %zu", b.tab(0).mods.size());
-        b.search(1, bq, false);
-        b.wait_idle();
-        CHECK(b.tab(1).state == ST_ERROR && !b.tab(1).error.empty(), "an unavailable source shows its error, nothing crashes");
+        int off = -1;   // a source that needs setup (Nexus without a key): offline, no request is made
+        for (int i = 0; i < b.tab_count() && off < 0; i++) if (!b.tab(i).available) off = i;
+        CHECK(off > 0, "a source that needs setup is listed");
+        if (off > 0) {
+            b.search(off, bq, false);
+            b.wait_idle();
+            CHECK(b.tab(off).state == ST_ERROR && !b.tab(off).error.empty(), "an unavailable source shows its error, nothing crashes");
+        }
         // badges from the listing: Shiny Textures says 1.0.0, Cool Mod names 1.1.1, Bare Bin Mod says nothing
         bq.page = 1;
         bq.per_page = 50;
@@ -301,6 +307,15 @@ int main(int argc, char **argv)
     std::string sp = join(argv[2], "modbrowser.json");
     CHECK(settings_save(sp, s) && settings_load(sp, &s2) && s2.nexus_key == "secret-key" && s2.github_repos.size() == 1 &&
           !s2.only_compatible && s2.target_version == "1.0.0", "settings round trip");
+    // GameBanana: empty means the built-in game, a pasted link gives its number
+    {
+        std::string gp = join(argv[2], "gb.json");
+        BrowserSettings g;
+        write_text_atomic(gp, "{\"gamebanana_game_id\": \"\"}");
+        CHECK(settings_load(gp, &g) && g.gamebanana_game_id == "15053", "GameBanana built in: %s", g.gamebanana_game_id.c_str());
+        write_text_atomic(gp, "{\"gamebanana_game_id\": \"https://gamebanana.com/games/6498\"}");
+        CHECK(settings_load(gp, &g) && g.gamebanana_game_id == "6498", "GameBanana link: %s", g.gamebanana_game_id.c_str());
+    }
 
     printf("modbrowser: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
