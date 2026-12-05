@@ -2,9 +2,9 @@
 
 Every release of LodeStar, newest first. The release script (`System/Engine/Tools/installer/make_release.py`) uses the
 section of a version as its release notes. Each release's source code is the git tag `v<version>`; its files are
-listed with their SHA-256 in `SHA256SUMS.txt` on the release page (from the next release on).
+listed with their SHA-256 in `SHA256SUMS.txt` on the release page (from 0.1.5 on).
 
-## Unreleased
+## 0.1.5 - 2026-12-05
 
 Speed
 - The game's own memcpy, memmove, memset, memcmp and strlen run as native code (memcpy was the most-called function).

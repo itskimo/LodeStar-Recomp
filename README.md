@@ -34,7 +34,7 @@ New here? The illustrated walkthrough is in **[docs/TUTORIAL.md](docs/TUTORIAL.m
 | Version | Status |
 |---|---|
 | 1.0.0 (base game) | ✅ Supported |
-| 1.1.1 (latest update) | ✅ Supported (from the next release; in the source code now) |
+| 1.1.1 (latest update) | ✅ Supported (since LodeStar 0.1.5) |
 
 The launcher recognises the version of your dump and builds the game for it. Each version comes with its own
 speed profile, so the build is fully optimised without any extra step.

@@ -39,7 +39,7 @@ Nothing is emulated: the game's code is translated ahead of time and compiled fo
 
 ## 1. Dump your game
 
-You need the game as **version 1.0.0** (the base game) or **1.1.1** (with the update applied; supported from the release after 0.1.4), as two already-extracted folders:
+You need the game as **version 1.0.0** (the base game) or **1.1.1** (with the update applied; supported since LodeStar 0.1.5), as two already-extracted folders:
 
 | Folder | Holds |
 |---|---|
