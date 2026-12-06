@@ -105,6 +105,13 @@ int  sw_kbd_min(void);
 void sw_kbd_drawn(void);                   /* the page was laid out this frame */
 void sw_kbd_finish(int ok, const wchar_t *text);
 
+/* movement cheats (src/sw_cheats.c, game 1.0.0): nothing works until SW_CHEAT_ENABLED is on.  Speed and gravity are
+ * x10 (10 = normal). */
+enum { SW_CHEAT_ENABLED, SW_CHEAT_FLY, SW_CHEAT_NOCLIP, SW_CHEAT_NOFALL, SW_CHEAT_MOONJUMP, SW_CHEAT_SPEED, SW_CHEAT_GRAVITY };
+int  sw_cheat_available(void);
+int  sw_cheat_get(int k);
+void sw_cheat_set(int k, int v);
+
 /* live sound volume (src/sw_ipc.c, waveOut): 0..100 */
 int  sw_audio_volume(void);
 void sw_audio_set_volume(int percent);

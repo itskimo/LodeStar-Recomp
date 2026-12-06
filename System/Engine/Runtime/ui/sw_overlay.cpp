@@ -464,9 +464,9 @@ extern "C" void sw_fg_set(int n);
 extern "C" int sw_fg_effective(void);        // the multiplier in use (limited by the monitor)
 
 namespace gm {
-enum { T_GRAPHICS, T_WORLD, T_SOUND, T_CONTROLS, T_GAME, T_DEBUG, T_COUNT,
+enum { T_GRAPHICS, T_WORLD, T_SOUND, T_CONTROLS, T_GAME, T_CHEATS, T_DEBUG, T_COUNT,
        T_KEYS = T_COUNT, T_PADS, T_ALL };              // T_KEYS / T_PADS: the Controls tab's pages (no tab of their own)
-static const char *kTabs[T_COUNT] = {"Display", "World", "Sound", "Controls", "Game", "Debug"};
+static const char *kTabs[T_COUNT] = {"Display", "World", "Sound", "Controls", "Game", "Cheats", "Debug"};
 enum Kind { K_CHOICE, K_TOGGLE, K_SLIDER, K_ACTION, K_INFO, K_BIND };
 struct Row { Kind kind; const char *label, *help; int id; };
 enum {
@@ -475,6 +475,7 @@ enum {
     R_I_MENU, R_I_FPS, R_I_PERF, R_I_MODS, R_I_FULL, R_KEYS, R_PAD,
     R_M_CAM, R_M_SENS, R_M_INV, R_KB_RESET, R_I_PADKIND, R_PAD_DZ, R_PAD_SWAP, R_PAD_ILY, R_PAD_IRY, R_PAD_RESET,
     R_PROF, R_PROF_SAVE, R_PROF_NEW, R_PROF_DEL,
+    R_CH_ON, R_CH_FLY, R_CH_NOCLIP, R_CH_MOON, R_CH_SPEED, R_CH_GRAV, R_CH_NOFALL, R_CH_OFF,
     R_KB0 = 1000, R_PB0 = 2000                            // + the action / Switch button
 };
 static const Row kGraphics[] = {
@@ -517,6 +518,17 @@ static const Row kGame[] = {
     {K_ACTION, "Take a screenshot", "Saved in the screenshots folder next to the game.", R_SHOT},
     {K_ACTION, "Quit game", "Closes the game. Progress is kept only where the game saved it.", R_QUIT},
 };
+static const Row kCheats[] = {
+    {K_TOGGLE, "Enable cheats", "WARNING: cheats can get you stuck in walls or the sky, skip story events and break your save. Back up your save first (launcher > Saves & cheats). Press twice to turn them on; nothing below works until then.", R_CH_ON},
+    {K_TOGGLE, "Fly", "Gravity off: you stay in the air. Hold the left stick button (L3) to rise, the right stick button (R3) to sink - or the keys you set for L3 / R3. Walk and run as usual.", R_CH_FLY},
+    {K_TOGGLE, "No clipping", "Fly through walls, rocks, buildings and the ground: the left stick moves you the way the camera looks. L3 up, R3 down. Move speed sets how fast.", R_CH_NOCLIP},
+    {K_TOGGLE, "Moon jump", "Hold L3 (left stick button) to float up; let go to come down again. Landing does not hurt.", R_CH_MOON},
+    {K_CHOICE, "Move speed", "How fast you walk and run (and fly with No clipping). 1x is normal.", R_CH_SPEED},
+    {K_CHOICE, "Gravity", "Lower: longer falls and jumps from Pokemon you ride. 100% is normal.", R_CH_GRAV},
+    {K_TOGGLE, "No fall damage", "Falling from any height does not hurt or make you black out.", R_CH_NOFALL},
+    {K_ACTION, "Turn all cheats off", "Everything back to normal (speed 1x, gravity 100%).", R_CH_OFF},
+};
+static const int kChSpeed[] = {5, 10, 15, 20, 30, 50, 100}, kChGrav[] = {0, 3, 5, 10, 15, 20};
 static const Row kDebug[] = {
     {K_CHOICE, "Game speed", "Slow motion or fast forward for the world (photos, testing). Effects and some animations keep their own pace. Back to 1x for normal play.", R_SPEED},
     {K_INFO, "Camera position", "Where the camera is in the area (x, height, z), in metres.", R_I_CAM},
@@ -560,6 +572,7 @@ static const Row *rows_of(int t, int *n)
     case T_KEYS: control_rows(); *n = g_keys_n; return g_keys_rows;
     case T_PADS: control_rows(); *n = g_pad_n; return g_pad_rows;
     case T_DEBUG: *n = (int)(sizeof kDebug / sizeof *kDebug); return kDebug;
+    case T_CHEATS: *n = (int)(sizeof kCheats / sizeof *kCheats); return kCheats;
     case T_GRAPHICS: *n = (int)(sizeof kGraphics / sizeof *kGraphics); return kGraphics;
     case T_WORLD: *n = (int)(sizeof kWorld / sizeof *kWorld); return kWorld;
     case T_SOUND: *n = (int)(sizeof kSound / sizeof *kSound); return kSound;
@@ -631,8 +644,20 @@ static const char *info_value(int id)
     default: return "";
     }
 }
+static bool toggled_on(int id);
 static void value_text(const Row &r, char *buf, size_t n)
 {
+    if (r.id >= R_CH_ON && r.id <= R_CH_OFF) {                // the Cheats tab
+        bool en = sw_cheat_get(SW_CHEAT_ENABLED) != 0;
+        if (!sw_cheat_available()) { snprintf(buf, n, "%s", r.id == R_CH_ON ? "Game 1.0.0 only" : ""); return; }
+        if (r.id == R_CH_ON) { snprintf(buf, n, "%s", g_reset_armed == R_CH_ON ? "Press again to turn on" : en ? "On" : "Off"); return; }
+        if (r.id == R_CH_OFF) { buf[0] = 0; return; }
+        if (!en) { snprintf(buf, n, "%s", r.kind == K_CHOICE ? "Cheats not on" : "Off"); return; }
+        if (r.id == R_CH_SPEED) { int v = sw_cheat_get(SW_CHEAT_SPEED); snprintf(buf, n, v % 10 ? "%.1fx" : "%.0fx", v / 10.0); return; }
+        if (r.id == R_CH_GRAV) { snprintf(buf, n, "%d%%", sw_cheat_get(SW_CHEAT_GRAVITY) * 10); return; }
+        snprintf(buf, n, "%s", toggled_on(r.id) ? "On" : "Off");
+        return;
+    }
     switch (r.id) {
     case R_FPS: snprintf(buf, n, "%d fps", sw_fps_get() ? sw_fps_get() : 30); break;
     case R_DRAWDIST: case R_DETAILDIST: {
@@ -710,6 +735,11 @@ static bool toggled_on(int id)
         return o[id - R_PAD_DZ] != 0;
     }
     switch (id) {
+    case R_CH_ON: return sw_cheat_get(SW_CHEAT_ENABLED) != 0;
+    case R_CH_FLY: return sw_cheat_get(SW_CHEAT_ENABLED) && sw_cheat_get(SW_CHEAT_FLY);
+    case R_CH_NOCLIP: return sw_cheat_get(SW_CHEAT_ENABLED) && sw_cheat_get(SW_CHEAT_NOCLIP);
+    case R_CH_MOON: return sw_cheat_get(SW_CHEAT_ENABLED) && sw_cheat_get(SW_CHEAT_MOONJUMP);
+    case R_CH_NOFALL: return sw_cheat_get(SW_CHEAT_ENABLED) && sw_cheat_get(SW_CHEAT_NOFALL);
     case R_FULLSCREEN: return sw_menu_fullscreen_state() != 0;
     case R_SOUND: return sw_audio_volume() > 0;
     default: return false;
@@ -717,6 +747,28 @@ static bool toggled_on(int id)
 }
 static void change(const Row &r, int dir)       // left / right
 {
+    if (r.id >= R_CH_ON && r.id <= R_CH_NOFALL) {             // the Cheats tab: nothing until they are enabled
+        if (!sw_cheat_available()) return;
+        bool en = sw_cheat_get(SW_CHEAT_ENABLED) != 0;
+        if (r.id == R_CH_ON) {
+            if (en) { sw_cheat_set(SW_CHEAT_ENABLED, 0); g_reset_armed = 0; }
+            else if (g_reset_armed != R_CH_ON) g_reset_armed = R_CH_ON;   // the warning first: press again
+            else { sw_cheat_set(SW_CHEAT_ENABLED, 1); g_reset_armed = 0; }
+            return;
+        }
+        if (!en) return;
+        if (r.id == R_CH_SPEED || r.id == R_CH_GRAV) {
+            const int *v = r.id == R_CH_SPEED ? kChSpeed : kChGrav;
+            int cnt = r.id == R_CH_SPEED ? 7 : 6, k = 0, cur = sw_cheat_get(r.id == R_CH_SPEED ? SW_CHEAT_SPEED : SW_CHEAT_GRAVITY);
+            for (int i = 0; i < cnt; i++) if (v[i] == cur) k = i;
+            k = (k + (dir < 0 ? cnt - 1 : 1)) % cnt;
+            sw_cheat_set(r.id == R_CH_SPEED ? SW_CHEAT_SPEED : SW_CHEAT_GRAVITY, v[k]);
+            return;
+        }
+        int key = r.id == R_CH_FLY ? SW_CHEAT_FLY : r.id == R_CH_NOCLIP ? SW_CHEAT_NOCLIP : r.id == R_CH_MOON ? SW_CHEAT_MOONJUMP : SW_CHEAT_NOFALL;
+        sw_cheat_set(key, !sw_cheat_get(key));
+        return;
+    }
     switch (r.id) {
     case R_FPS: {
         static const int rates[] = {30, 60, 90, 120, 240};
@@ -868,7 +920,7 @@ static void capture_poll(void)
 static void activate(const Row &r)
 {
     if (r.id != R_QUIT) g_quit_armed = 0;
-    if (r.id != R_KB_RESET && r.id != R_PAD_RESET && r.id != R_PROF_SAVE && r.id != R_PROF_DEL) g_reset_armed = 0;
+    if (r.id != R_KB_RESET && r.id != R_PAD_RESET && r.id != R_PROF_SAVE && r.id != R_PROF_DEL && r.id != R_CH_ON) g_reset_armed = 0;
     if (r.id == R_PROF) {                                   // A on the profile: load it
         prof_refresh(true);
         if (!g_prof_n) prof_say(R_PROF, "%sNone saved yet", "");
@@ -929,6 +981,11 @@ static void activate(const Row &r)
         g_reset_armed = 0;
         if (r.id == R_KB_RESET) { sw_keys_reset_all(); sw_keys_save(); }
         else { sw_pad_reset(sw_pad_layout_now()); sw_pad_save(); }
+        break;
+    case R_CH_OFF:
+        sw_cheat_set(SW_CHEAT_FLY, 0); sw_cheat_set(SW_CHEAT_NOCLIP, 0); sw_cheat_set(SW_CHEAT_MOONJUMP, 0);
+        sw_cheat_set(SW_CHEAT_NOFALL, 0); sw_cheat_set(SW_CHEAT_SPEED, 10); sw_cheat_set(SW_CHEAT_GRAVITY, 10);
+        sw_cheat_set(SW_CHEAT_ENABLED, 0);
         break;
     case R_QUIT:
         if (g_quit_armed) sw_menu_request(SW_MENU_ACT_QUIT);
@@ -1173,7 +1230,8 @@ static void layout_menu(float W, float H, float s)
             float kx = on ? vx1 - sh / 2 : sx0 + sh / 2;
             dl->AddCircleFilled(ImVec2(kx, cy), sh / 2 - 3 * s, RGB3(CREAM, ease), 24);
             ImVec2 ts = text_size(body, fb, val);
-            text(dl, body, fb, ImVec2(sx0 - 14 * s - ts.x, cy - fb / 2), on ? RGB3(INK, ease) : RGB3(MUTED, ease), val);
+            text(dl, body, fb, ImVec2(sx0 - 14 * s - ts.x, cy - fb / 2),
+                 strstr(val, "again") ? C(168, 64, 47, ease) : on ? RGB3(INK, ease) : RGB3(MUTED, ease), val);
             if (clicked) change(r, 1);
         } else if (r.kind == K_SLIDER) {                    // volume: gold fill on a parchment track
             float bw = 260 * s, bx0 = vx1 - bw - 64 * s, bx1 = bx0 + bw, th = 6 * s;

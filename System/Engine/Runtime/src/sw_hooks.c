@@ -52,7 +52,9 @@ static const u64 kMain111[][2] = {
     {0x2bb57a4ull, 0x2bf25b4ull}, {0x3a3b5c0ull, 0x3a7caf0ull}, {0x3a3d3a0ull, 0x3a7e8d0ull},
     {0x43357a0ull, 0x4379680ull}, {0x43aa1d8ull, 0x43ef568ull},
 };
-static int g_build = -1;                       /* 0 unknown, 100 = 1.0.0, 111 = 1.1.1 */
+static int g_build = -1;
+static int game_build(void);
+int sw_hooks_game_build(void) { return game_build(); }                       /* 0 unknown, 100 = 1.0.0, 111 = 1.1.1 */
 static int game_build(void)
 {
     if (g_build < 0) {
@@ -116,6 +118,9 @@ WRAP(8) WRAP(9) WRAP(10) WRAP(11) WRAP(12) WRAP(13) WRAP(14) WRAP(15)
 static void (*const g_wraps[MAX_HOOKS])(SwCpu *) = {wrap_0, wrap_1, wrap_2, wrap_3, wrap_4, wrap_5, wrap_6, wrap_7,
                                                     wrap_8, wrap_9, wrap_10, wrap_11, wrap_12, wrap_13, wrap_14, wrap_15};
 
+static int install(u64 addr, void (*wrapper)(SwCpu *), void (**orig)(SwCpu *));
+int sw_hooks_install(u64 addr, void (*wrapper)(SwCpu *), void (**orig)(SwCpu *)) { return install(addr, wrapper, orig); }
+int sw_hooks_game_build(void);
 static int install(u64 addr, void (*wrapper)(SwCpu *), void (**orig)(SwCpu *))
 {
     for (u32 i = 0; i < sw_function_count; i++) {
@@ -205,6 +210,7 @@ void sw_hooks_init(void)
     { extern void sw_newfn_init(void); sw_newfn_init(); }   /* SW_NEWFN=1 (sw_runtime.c) */
     fps_hooks_init();
     lua_probe_init();
+    { void sw_cheats_init(void); sw_cheats_init(); }
     { const char *p = getenv("SW_DT_PROBE"); if (p && *p == '1' && install(M(0x2868434ull), dtp_wrap, &g_dtp_orig)) fprintf(stderr, "[dtp] probing\n"); }
     { const char *p = getenv("SW_DT_PROBE"); if (p && *p == '1' && install(M(0x283f0e4ull), dts_wrap, &g_dts_orig)) fprintf(stderr, "[dtp] probing setter\n"); }
     const char *e = getenv("SW_HOOK_LOG");
@@ -483,6 +489,7 @@ static void camauto_wrap(SwCpu *c)
         sw_field_since = q.QuadPart;
         fprintf(stderr, "[field] first field camera frame: in the world\n");
     }
+    { void sw_cheats_tick(SwCpu *c); sw_cheats_tick(c); }   /* sw_cheats.c: the Cheats tab, once a frame */
     if (g_fps_target < 60) { g_camauto_orig(c); return; }
     float *yaw = (float *)(uintptr_t)(c->x[0] + 0x360), *ramp = (float *)(uintptr_t)(c->x[0] + 0x3ec);
     float y0 = *yaw, r0 = *ramp;
@@ -1725,6 +1732,14 @@ static void precall_wrap(SwCpu *c)
     if (now < next) return;
     next = now + 20000;
     __try { lt_walk_globals(L); } __except (1) { fprintf(stderr, "[luatrace] could not walk _G\n"); }
+    if (getenv("SW_LUA_NAMES")) {               /* every named function of _G, called or not (once) */
+        static int dumped;
+        if (!dumped) {
+            dumped = 1;
+            for (u32 i = 0; i < LT_N; i++)
+                if (g_lt_name[i][0]) fprintf(stderr, "[luanames] %s 0x%llx\n", g_lt_name[i], (unsigned long long)g_lt[i].f);
+        }
+    }
     static u32 idx[LT_N];
     u32 n = 0;
     for (u32 i = 0; i < LT_N; i++) if (g_lt[i].calls) idx[n++] = i;

@@ -657,6 +657,13 @@ static void poll(NpadState *s)
         b = sw_menu_filter(b, &neutral);
         if (neutral) s->lx = s->ly = s->rx = s->ry = 0;
     }
+    {   /* movement cheats (sw_cheats.c): they read the left stick and the up / down buttons, which the game then
+         * does not get (L3 / R3 while flying) */
+        u64 sw_cheats_input(u64 b, int *lx, int *ly);
+        int lx = s->lx, ly = s->ly;
+        b = sw_cheats_input(b, &lx, &ly);
+        s->lx = lx; s->ly = ly;
+    }
     s->buttons = b;
     sw_hid_buttons_held = b;                     /* cheat VM key conditions (sw_mods.c) */
     {
