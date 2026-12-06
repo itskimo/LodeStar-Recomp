@@ -559,6 +559,11 @@ void sw_route_io(NpadState *s, u64 *b, int focused, int scripted)
     }
 }
 
+static void poll(NpadState *s);
+/* the software keyboard waits on a guest thread and the game may read no input meanwhile: its wait loop polls, so the
+ * overlay keeps getting the controller (sw_menu_filter) */
+void sw_hid_menu_poll(void) { NpadState s; poll(&s); }
+
 static void poll(NpadState *s)
 {
     announce();

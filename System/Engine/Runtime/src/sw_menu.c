@@ -40,6 +40,7 @@ static volatile LONG g_open, g_sel, g_quit_armed, g_action, g_counter = -1, g_fu
 static volatile LONG g_ovl;                    /* the ImGui overlay is open (sw_menu_overlay_set) */
 static volatile LONG g_ovl_page = SW_OVL_MENU;  /* its page: SW_OVL_MENU (the game menu) or SW_OVL_MODS */
 static volatile LONG64 g_raw;                  /* buttons of the last poll, before filtering */
+static volatile LONG64 g_raw_at;               /* when (GetTickCount64) */
 
 /* guarded by g_lock */
 static uint64_t s_last;            /* buttons of the previous poll */
@@ -179,8 +180,9 @@ uint64_t sw_menu_filter(uint64_t b, int *neutral_sticks)
     AcquireSRWLockExclusive(&g_lock);
     int combo = (b & (B_PLUS | B_MINUS)) == (B_PLUS | B_MINUS);
     InterlockedExchange64(&g_raw, (LONG64)b);
+    InterlockedExchange64(&g_raw_at, (LONG64)GetTickCount64());
     if (g_ovl) {                         /* overlay open: it reads g_raw; Minus+Plus closes it */
-        if (combo && !s_combo && !sw_menu_capturing()) sw_menu_overlay_set(0);   /* not while buttons are captured */
+        if (combo && !s_combo && !sw_menu_capturing() && g_ovl_page != SW_OVL_KBD) sw_menu_overlay_set(0);   /* not while buttons are captured */
         s_combo = combo;
         s_last = b;
         *neutral_sticks = 1;
@@ -213,13 +215,14 @@ int sw_menu_is_open(void) { return (int)g_open; }
 
 void sw_menu_toggle(void)                /* F1 / the test hook: the game menu on / off */
 {
-    if (g_ovl) { if (!sw_menu_capturing()) sw_menu_overlay_set(0); return; }
+    if (g_ovl) { if (!sw_menu_capturing() && g_ovl_page != SW_OVL_KBD) sw_menu_overlay_set(0); return; }
     sw_menu_overlay_open_page(SW_OVL_MENU);
 }
 
 int sw_menu_overlay_page(void) { return (int)g_ovl_page; }
 void sw_menu_overlay_open_page(int page)
 {
+    if (g_ovl && g_ovl_page == SW_OVL_KBD && page != SW_OVL_KBD && sw_kbd_active()) return;   /* the name comes first */
     InterlockedExchange(&g_ovl_page, page);
     sw_menu_overlay_set(1);
 }
@@ -240,13 +243,14 @@ int sw_menu_fps_counter(void)
 }
 int sw_menu_overlay_open(void) { return (int)g_ovl; }
 uint64_t sw_menu_pad_raw(void) { return (uint64_t)g_raw; }
+uint64_t sw_menu_pad_age_ms(void) { return GetTickCount64() - (uint64_t)g_raw_at; }
 void sw_menu_overlay_set(int open)
 {
     /* called with g_lock held (sw_menu_filter) or not (overlay, present thread): only atomics here, and the
      * release gate is set on the next filter pass */
     if (InterlockedExchange(&g_ovl, open ? 1 : 0) != (open ? 1 : 0)) {
         s_gate = 1;                      /* the closing button must not leak to the game (benign race: a flag) */
-        fprintf(stderr, "[menu] %s %s\n", g_ovl_page == SW_OVL_MENU ? "game menu" : "mods menu",
+        fprintf(stderr, "[menu] %s %s\n", g_ovl_page == SW_OVL_MENU ? "game menu" : g_ovl_page == SW_OVL_KBD ? "keyboard" : "mods menu",
                 open ? "opened" : "closed");
     }
 }

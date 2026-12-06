@@ -12,6 +12,7 @@
 #define SW_MENU_H
 
 #include <stddef.h>
+#include <wchar.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -48,10 +49,11 @@ int  sw_menu_fullscreen_state(void);
 int  sw_menu_overlay_open(void);
 void sw_menu_overlay_set(int open);
 uint64_t sw_menu_pad_raw(void);
+uint64_t sw_menu_pad_age_ms(void);         /* since the last poll */
 
 /* The overlay's pages: the game menu (Minus+Plus / F1: Graphics, Audio, Controls, Game tabs) and the mods menu
  * (F4, or Game > Mods).  The old bitmap menu above is no longer opened. */
-enum { SW_OVL_MODS = 0, SW_OVL_MENU = 1 };
+enum { SW_OVL_MODS = 0, SW_OVL_MENU = 1, SW_OVL_KBD = 2 };   /* SW_OVL_KBD: the software keyboard (src/sw_swkbd.c) */
 int  sw_menu_overlay_page(void);
 void sw_menu_overlay_open_page(int page);  /* opens the overlay on that page (or switches page if open) */
 void sw_menu_request(int act);             /* an SW_MENU_ACT_* from the overlay (run by the present path) */
@@ -92,6 +94,16 @@ int  sw_pad_profile_load(const char *name);
 int  sw_pad_profile_save(const char *name);          /* the layout now, under that name (replaces it) */
 int  sw_pad_profile_delete(const char *name);
 void sw_settings_path(const char *name, char *out, size_t n);   /* <Settings>/name (src/sw_input.c) */
+
+/* The software keyboard (src/sw_swkbd.c): the game asks for a name; the overlay's keyboard page shows the request,
+ * then sw_kbd_finish answers it (the waiting guest thread goes on).  The page cannot be closed or replaced meanwhile. */
+int  sw_kbd_active(void);
+const wchar_t *sw_kbd_prompt(void);
+const wchar_t *sw_kbd_initial(void);
+int  sw_kbd_max(void);
+int  sw_kbd_min(void);
+void sw_kbd_drawn(void);                   /* the page was laid out this frame */
+void sw_kbd_finish(int ok, const wchar_t *text);
 
 /* live sound volume (src/sw_ipc.c, waveOut): 0..100 */
 int  sw_audio_volume(void);

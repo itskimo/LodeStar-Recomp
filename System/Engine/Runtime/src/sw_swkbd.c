@@ -1,10 +1,10 @@
 /* sw_swkbd.c - the software keyboard library applet's text entry.
  *
  * The game opens the keyboard (applet 0x11) to ask for the player's name;
- * sw_ipc.c's PopOutData calls sw_text_entry, which shows a small Win32
- * window with the game's prompt and an edit box and waits (the calling guest
- * thread blocks, as on the Switch; the render window keeps its own thread).
- * Enter / OK confirms, Esc / Cancel cancels.  Idea and layout of the request
+ * sw_ipc.c's PopOutData calls sw_text_entry: the in-game keyboard (a page of the
+ * overlay, ui/sw_overlay.cpp - controller, keyboard or mouse) and waits (the calling
+ * guest thread blocks, as on the Switch).  If the overlay cannot show it, a small
+ * Win32 window with the game's prompt and an edit box instead.  Idea and layout of the request
  * follow totk-pc-recomp's runtime/swkbd_win.c (MIT).
  *
  * SW_SWKBD_ANSWER=<text> answers without a window (scripted runs).
@@ -15,6 +15,87 @@
 #include <wchar.h>
 #if defined(_WIN32)
 #include <windows.h>
+#include "sw_menu.h"
+
+/* ---- the in-game keyboard (ui/sw_overlay.cpp, a page of the overlay): Switch style, driven by the controller, the
+ * keyboard or the mouse.  The calling guest thread waits here; while the game draws nothing the last picture is
+ * presented again so the keyboard stays on screen.  Falls back to the window below if the overlay cannot show it. */
+static uint64_t (*g_idle_ms)(void);
+static int (*g_again)(void);
+static DWORD WINAPI kbd_test_main(void *arg)   /* SW_KBD_TEST=<seconds>: asks for a name, as the game does */
+{
+    (void)arg;
+    const char *e = getenv("SW_KBD_TEST");
+    Sleep((DWORD)(atof(e) * 1000));
+    wchar_t out[501];
+    int sw_text_entry(const wchar_t *prompt, const wchar_t *initial, int max_len, wchar_t *out);
+    int ok = sw_text_entry(L"What is your name?", L"", 12, out);
+    char t8[1600];
+    WideCharToMultiByte(CP_UTF8, 0, out, -1, t8, sizeof t8, NULL, NULL);
+    sw_report("[swkbd] test answer: %s%s%s\n", ok ? "\"" : "cancelled", ok ? t8 : "", ok ? "\"" : "");
+    return 0;
+}
+void sw_kbd_set_presenter(uint64_t (*idle_ms)(void), int (*again)(void))
+{
+    g_idle_ms = idle_ms;
+    g_again = again;
+    if (getenv("SW_KBD_TEST")) CloseHandle(CreateThread(NULL, 0, kbd_test_main, NULL, 0, NULL));
+}
+
+static struct {
+    volatile LONG active, done, ok, drawn;
+    wchar_t prompt[0x101], initial[501], text[501];
+    int max_len, min_len;
+} g_req;
+
+int sw_kbd_active(void) { return (int)g_req.active && !g_req.done; }
+const wchar_t *sw_kbd_prompt(void) { return g_req.prompt; }
+const wchar_t *sw_kbd_initial(void) { return g_req.initial; }
+int sw_kbd_max(void) { return g_req.max_len; }
+int sw_kbd_min(void) { return g_req.min_len; }
+void sw_kbd_drawn(void) { InterlockedIncrement(&g_req.drawn); }
+void sw_kbd_finish(int ok, const wchar_t *text)
+{
+    if (!g_req.active || g_req.done) return;
+    if (ok && text) { wcsncpy(g_req.text, text, 500); g_req.text[500] = 0; }
+    g_req.ok = ok;
+    InterlockedExchange(&g_req.done, 1);
+}
+
+static int kbd_overlay(const wchar_t *prompt, const wchar_t *initial, int max_len, int min_len, wchar_t *out)
+{
+    if (!g_idle_ms) return -1;                  /* the game has not presented yet */
+    memset(&g_req, 0, sizeof g_req);
+    wcsncpy(g_req.prompt, prompt ? prompt : L"", 0x100);
+    wcsncpy(g_req.initial, initial ? initial : L"", 500);
+    g_req.max_len = max_len;
+    g_req.min_len = min_len;
+    InterlockedExchange(&g_req.active, 1);
+    sw_menu_overlay_open_page(SW_OVL_KBD);
+    ULONGLONG t0 = GetTickCount64();
+    int shown = 0, result = -1;
+    for (;;) {
+        if (g_req.done) { result = g_req.ok; break; }
+        if (!sw_menu_overlay_open() || sw_menu_overlay_page() != SW_OVL_KBD) {
+            if (shown) { result = 0; break; }               /* closed without an answer: cancelled */
+            sw_menu_overlay_open_page(SW_OVL_KBD);         /* not up yet (another page was closing) */
+        }
+        if (g_req.drawn) shown = 1;
+        /* the game waits for this answer and may present nothing: show its last picture again, ~60 times a second */
+        if (g_idle_ms() > 40 && g_again) g_again();
+        if (sw_menu_pad_age_ms() > 50) { void sw_hid_menu_poll(void); sw_hid_menu_poll(); }   /* nobody reads the pad */
+        if (!shown && GetTickCount64() - t0 > 3000) break;  /* never drawn (no picture to show it on): the window */
+        Sleep(15);
+    }
+    InterlockedExchange(&g_req.active, 0);
+    if (result < 0) {
+        if (sw_menu_overlay_page() == SW_OVL_KBD) sw_menu_overlay_set(0);
+        sw_report("[swkbd] the in-game keyboard did not show: the window instead\n");
+        return -1;
+    }
+    if (result) { wcsncpy(out, g_req.text, (size_t)max_len); out[max_len] = 0; }
+    return result;
+}
 
 enum { ID_EDIT = 100, ID_OK = IDOK, ID_CANCEL = IDCANCEL };
 
@@ -44,7 +125,7 @@ static LRESULT CALLBACK kb_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 
-int sw_text_entry(const wchar_t *prompt, const wchar_t *initial, int max_len, wchar_t *out)
+static int text_entry_min(const wchar_t *prompt, const wchar_t *initial, int max_len, int min_len, wchar_t *out)
 {
     const char *ans = getenv("SW_SWKBD_ANSWER");
     if (max_len <= 0 || max_len > 500) max_len = 500;
@@ -52,6 +133,10 @@ int sw_text_entry(const wchar_t *prompt, const wchar_t *initial, int max_len, wc
         MultiByteToWideChar(CP_UTF8, 0, ans, -1, out, max_len + 1);
         out[max_len] = 0;
         return 1;
+    }
+    {
+        int r = kbd_overlay(prompt, initial, max_len, min_len, out);
+        if (r >= 0) return r;
     }
     static int registered;
     HINSTANCE inst = GetModuleHandleW(NULL);
@@ -102,6 +187,10 @@ int sw_text_entry(const wchar_t *prompt, const wchar_t *initial, int max_len, wc
     }
     return g_kb.ok;
 }
+int sw_text_entry(const wchar_t *prompt, const wchar_t *initial, int max_len, wchar_t *out)
+{
+    return text_entry_min(prompt, initial, max_len, 0, out);
+}
 
 /* ---- nn::swkbd::ShowKeyboard(String *out, const ShowKeyboardArg &arg) ----
  * Replaced by address (sw_runtime.c redirect, listed in sw_hid.c): the
@@ -142,7 +231,7 @@ void sw_hle_show_keyboard(SwCpu *c)
         const u8 *t = sw_mem_ptr(c, work + (u64)init_off, (u64)init_len * 2, 0);
         if (t) copy_u16(initial, t, init_len > 500 ? 500 : init_len);
     }
-    int ok = sw_text_entry(prompt, initial, max_len, text);
+    int ok = text_entry_min(prompt, initial, max_len, min_len, text);
     if (ok && (int)wcslen(text) < min_len) ok = 0;
     if (ok && !text[0] && min_len > 0) ok = 0;
     u64 buf = str[0], size = str[1];

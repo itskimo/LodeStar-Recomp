@@ -732,11 +732,46 @@ out:
     plat_rmutex_unlock(&g_pl);
 }
 
+// The last presented picture, so it can be shown again with the overlay on top while the game draws nothing (the
+// software keyboard: the game waits for the name, as on the Switch, where the keyboard applet draws over a still frame).
+// Only GENERAL images (the game's output and frame generation's): they stay in that layout between presents.
+static struct { VkImage src; VkFormat fmt; int w, h, crop[4], has_crop; } g_again;
+static volatile uint64_t g_last_present_ns;
+static void remember(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
+    plat_rmutex_lock(&g_pl);
+    g_again.src = layout == VK_IMAGE_LAYOUT_GENERAL ? src : VK_NULL_HANDLE;
+    g_again.fmt = fmt; g_again.w = w; g_again.h = h;
+    g_again.has_crop = crop != NULL;
+    if (crop) memcpy(g_again.crop, crop, sizeof g_again.crop);
+    plat_rmutex_unlock(&g_pl);
+    __atomic_store_n(&g_last_present_ns, plat_now_ns(), __ATOMIC_RELAXED);
+}
+// for sw_swkbd.c: ms since the game last presented, and the last picture again (0: there is none to show)
+static uint64_t present_idle_ms(void) {
+    uint64_t t = __atomic_load_n(&g_last_present_ns, __ATOMIC_RELAXED);
+    return t ? (plat_now_ns() - t) / 1000000u : 0;
+}
+static int present_again(void) {
+    plat_rmutex_lock(&g_pl);
+    int ok = g_again.src != VK_NULL_HANDLE;
+    if (ok) present_image(g_again.src, VK_IMAGE_LAYOUT_GENERAL, g_again.fmt, g_again.w, g_again.h,
+                          g_again.has_crop ? g_again.crop : NULL, 0);
+    plat_rmutex_unlock(&g_pl);
+    return ok;
+}
+void sw_kbd_set_presenter(uint64_t (*idle_ms)(void), int (*again)(void));   // src/sw_swkbd.c
+
 void vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
+    static int registered;
+    if (!registered) { registered = 1; sw_kbd_set_presenter(present_idle_ms, present_again); }
+    remember(src, layout, fmt, w, h, crop);
     present_image(src, layout, fmt, w, h, crop, 0);
 }
 
 void vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
+    static int registered;
+    if (!registered) { registered = 1; sw_kbd_set_presenter(present_idle_ms, present_again); }
+    remember(src, layout, fmt, w, h, crop);
     present_image(src, layout, fmt, w, h, crop, 1);
 }
 

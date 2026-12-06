@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <wctype.h>
 
 #include "imgui.h"
 #include "imgui_impl_vulkan.h"
@@ -1252,6 +1253,307 @@ static void layout_menu(float W, float H, float s)
     ImGui::End();
 }
 
+// ---- the software keyboard (src/sw_swkbd.c): the game asks for a name and waits.  Switch style: a key grid moved with
+// the D-pad / stick, A types, B deletes, Y space, L / R move the cursor, left stick click Shift, Plus OK, Minus cancel.
+// Typing on the PC keyboard works too: the letters go into the same box and their keys light up on the grid.
+namespace kb {
+using namespace gm;
+struct Key { int row; float x0, x1; int id; };          // id: index into the page's characters, or a special
+enum { K_SHIFT = -1, K_SYMS = -2, K_SPACE = -3, K_DEL = -4, K_OK = -5 };
+static const wchar_t *const kPages[2][4] = {
+    {L"1234567890-", L"qwertyuiop/", L"asdfghjkl:'", L"zxcvbnm,.?!"},
+    {L"1234567890=", L"@#$%&*()_+\"", L"\x00e9\x00e8\x00ea\x00eb\x00e0\x00e2\x00e4\x00e7\x00f1\x00f6\x00fc",
+     L"\x00ef\x00ee\x00f4\x00f9\x00fb\x00e1\x00ed\x00f3\x00fa;~"},
+};
+static Key g_keys[64];
+static int g_nkeys, g_sel, g_page, g_shift, g_inited, g_len, g_caret, g_cancel_armed;
+static wchar_t g_text[501];
+static float g_flash[64];                                // a key lit by a PC key press (seconds left)
+static double g_msg_t = -10;
+static char g_msg[96];
+static uint64_t g_raw_prev;
+
+static void build(void)
+{
+    g_nkeys = 0;
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 11; c++) g_keys[g_nkeys++] = {r, (float)c, (float)c + 1, r * 11 + c};
+    const struct { float w; int id; } bottom[] = {{2, K_SHIFT}, {1.5f, K_SYMS}, {4.5f, K_SPACE}, {1.5f, K_DEL}, {1.5f, K_OK}};
+    float x = 0;
+    for (const auto &b : bottom) { g_keys[g_nkeys++] = {4, x, x + b.w, b.id}; x += b.w; }
+}
+static wchar_t key_char(int id)
+{
+    wchar_t ch = kPages[g_page][id / 11][id % 11];
+    return g_shift ? (wchar_t)towupper(ch) : ch;
+}
+static void say(const char *m) { snprintf(g_msg, sizeof g_msg, "%s", m); g_msg_t = ImGui::GetTime(); }
+static void put(wchar_t ch)
+{
+    if (g_len >= sw_kbd_max()) { say("That is as long as it can be"); return; }
+    memmove(g_text + g_caret + 1, g_text + g_caret, (size_t)(g_len - g_caret + 1) * sizeof(wchar_t));
+    g_text[g_caret++] = ch;
+    g_len++;
+}
+static void del(void)
+{
+    if (!g_caret) return;
+    memmove(g_text + g_caret - 1, g_text + g_caret, (size_t)(g_len - g_caret + 1) * sizeof(wchar_t));
+    g_caret--;
+    g_len--;
+}
+static void finish(int ok)
+{
+    if (ok && g_len < sw_kbd_min()) {
+        char m[96];
+        snprintf(m, sizeof m, "At least %d character%s, please", sw_kbd_min(), sw_kbd_min() == 1 ? "" : "s");
+        say(m);
+        return;
+    }
+    sw_kbd_finish(ok, g_text);
+    g_inited = 0;
+    sw_menu_overlay_set(0);
+}
+static void press(const Key &k)
+{
+    g_cancel_armed = 0;
+    switch (k.id) {
+    case K_SHIFT: g_shift = !g_shift; break;
+    case K_SYMS: g_page = !g_page; break;
+    case K_SPACE: put(L' '); break;
+    case K_DEL: del(); break;
+    case K_OK: finish(1); break;
+    default: put(key_char(k.id)); if (g_shift == 1) g_shift = 0; break;   // Shift: one capital (2: Caps, held on)
+    }
+}
+static void flash_char(wchar_t ch)                       // the grid key for a letter typed on the PC keyboard
+{
+    for (int p = 0; p < 2; p++)
+        for (int i = 0; i < 44; i++)
+            if (towlower(kPages[p][i / 11][i % 11]) == towlower(ch)) {
+                if (p != g_page) return;                     // on the other page: nothing to light
+                g_flash[i] = 0.35f;
+                return;
+            }
+    if (ch == L' ') for (int i = 0; i < g_nkeys; i++) if (g_keys[i].id == K_SPACE) g_flash[i] = 0.35f;
+}
+static int nearest(int row, float cx)                    // the key of that row under x (up / down)
+{
+    int best = -1;
+    float bd = 1e9f;
+    for (int i = 0; i < g_nkeys; i++) {
+        if (g_keys[i].row != row) continue;
+        float d = fabsf((g_keys[i].x0 + g_keys[i].x1) / 2 - cx);
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+}   // namespace kb
+
+static void layout_kbd(float W, float H, float s)
+{
+    using namespace kb;
+    ImGuiIO &io = ImGui::GetIO();
+    if (!sw_kbd_active()) { g_inited = 0; sw_menu_overlay_set(0); return; }
+    if (!g_inited) {                                     // a new request: the game's text to start from
+        build();
+        wcsncpy(g_text, sw_kbd_initial(), 500);
+        g_text[sw_kbd_max() < 500 ? sw_kbd_max() : 500] = 0;
+        g_len = g_caret = (int)wcslen(g_text);
+        g_sel = 0; g_page = 0; g_shift = 0; g_cancel_armed = 0; g_msg_t = -10;
+        g_raw_prev = sw_menu_pad_raw();                   // a button held now counts once let go
+        memset(g_flash, 0, sizeof g_flash);
+        g_open_t = 0;
+        g_inited = 1;
+        io.InputQueueCharacters.resize(0);
+    }
+    sw_kbd_drawn();
+    g_open_t += io.DeltaTime;
+    float a = g_open_t / 0.16f;
+    a = a > 1 ? 1 : a;
+    float ease = 1 - (1 - a) * (1 - a) * (1 - a);
+    ImFont *body = ImGui::GetFont(), *big = g_font_serif ? g_font_serif : body, *small = g_font_small ? g_font_small : body;
+    float fb = body->FontSize, fbig = big->FontSize, fsm = small->FontSize;
+
+    // --- input: the pad (ImGui's gamepad keys, sw_overlay.cpp pad_events), Plus / Minus / stick click from the raw bits
+    uint64_t raw = sw_menu_pad_raw(), down = raw & ~g_raw_prev;
+    g_raw_prev = raw;
+    const Key &cur = g_keys[g_sel];
+    auto rep = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, true); };
+    auto tap = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); };
+    if (rep(ImGuiKey_GamepadDpadLeft)) {
+        int i = g_sel;
+        do i = (i + g_nkeys - 1) % g_nkeys; while (g_keys[i].row != cur.row);
+        g_sel = i;
+    }
+    if (rep(ImGuiKey_GamepadDpadRight)) {
+        int i = g_sel;
+        do i = (i + 1) % g_nkeys; while (g_keys[i].row != cur.row);
+        g_sel = i;
+    }
+    if (rep(ImGuiKey_GamepadDpadUp)) g_sel = nearest((cur.row + 4) % 5, (cur.x0 + cur.x1) / 2);
+    if (rep(ImGuiKey_GamepadDpadDown)) g_sel = nearest((cur.row + 1) % 5, (cur.x0 + cur.x1) / 2);
+    if (tap(ImGuiKey_GamepadFaceDown)) press(g_keys[g_sel]);
+    if (!g_inited) return;                               // OK answered it
+    if (rep(ImGuiKey_GamepadFaceRight)) { del(); g_cancel_armed = 0; }
+    if (rep(ImGuiKey_GamepadFaceUp)) { put(L' '); g_cancel_armed = 0; }
+    if (rep(ImGuiKey_GamepadL1) && g_caret > 0) g_caret--;
+    if (rep(ImGuiKey_GamepadR1) && g_caret < g_len) g_caret++;
+    if (down & (1ull << 4)) g_shift = g_shift ? 0 : 2;  // left stick click: Caps on / off
+    if (tap(ImGuiKey_GamepadFaceLeft)) g_page = !g_page;
+    bool minus = (raw >> 11) & 1, plus = (raw >> 10) & 1;
+    if ((down >> 10) & 1 && !minus) { finish(1); if (!g_inited) return; }
+    if ((down >> 11) & 1 && !plus) {                     // Minus: cancel (twice: the name typed is lost)
+        if (g_cancel_armed) { finish(0); return; }
+        g_cancel_armed = 1;
+    }
+    // the PC keyboard: typed letters, Backspace / Delete, arrows, Enter OK, Esc cancel (twice)
+    for (int i = 0; i < io.InputQueueCharacters.Size; i++) {
+        ImWchar ch = io.InputQueueCharacters[i];
+        if (ch < 32 || ch == 127) continue;
+        put((wchar_t)ch);
+        flash_char((wchar_t)ch);
+        g_cancel_armed = 0;
+    }
+    io.InputQueueCharacters.resize(0);
+    if (rep(ImGuiKey_Backspace)) { del(); g_cancel_armed = 0; }
+    if (rep(ImGuiKey_Delete) && g_caret < g_len) {
+        g_caret++;
+        del();
+    }
+    if (rep(ImGuiKey_LeftArrow) && g_caret > 0) g_caret--;
+    if (rep(ImGuiKey_RightArrow) && g_caret < g_len) g_caret++;
+    if (tap(ImGuiKey_Home)) g_caret = 0;
+    if (tap(ImGuiKey_End)) g_caret = g_len;
+    if (tap(ImGuiKey_Enter) || tap(ImGuiKey_KeypadEnter)) { finish(1); if (!g_inited) return; }
+    if (tap(ImGuiKey_Escape)) {
+        if (g_cancel_armed) { finish(0); return; }
+        g_cancel_armed = 1;
+    }
+    for (int i = 0; i < 64; i++) g_flash[i] = g_flash[i] > io.DeltaTime ? g_flash[i] - io.DeltaTime : 0;
+    bool caps = g_shift || io.KeyShift;
+
+    // --- the page: the game's picture above, the keyboard panel in the lower part (as on the Switch)
+    ImDrawList *bg = ImGui::GetBackgroundDrawList();
+    bg->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), IM_COL32(8, 10, 18, (int)(110 * ease)));
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(W, H));
+    ImGui::Begin("##keyboard", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground |
+                                         ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings |
+                                         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollWithMouse);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    float pw = W * 0.86f < 1060 * s ? W * 0.86f : 1060 * s;
+    float kw = (pw - 96 * s) / 11, kh = kw * 0.72f < 66 * s ? kw * 0.72f : 66 * s, kg = 6 * s;
+    float ph = 26 * s + fbig + 18 * s + 64 * s + 30 * s + 5 * (kh + kg) + 20 * s + 58 * s;
+    if (ph > H * 0.96f) ph = H * 0.96f;
+    float x0 = (W - pw) / 2, x1 = x0 + pw, y1 = H - 24 * s + (1 - ease) * 30 * s, y0 = y1 - ph;
+    float R = 14 * s;
+    dl->AddRectFilled(ImVec2(x0 + 8 * s, y0 + 10 * s), ImVec2(x1 + 8 * s, y1 + 10 * s), IM_COL32(0, 0, 0, (int)(70 * ease)), R);
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), RGB3(PAPER, ease), R);
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), RGB3(GOLD, ease), R, 0, 2.5f * s);
+    float in = 9 * s;
+    dl->AddRect(ImVec2(x0 + in, y0 + in), ImVec2(x1 - in, y1 - in), RGB3(GOLD, 0.45f * ease), R * 0.7f, 0, 1.0f * s);
+    for (int k = 0; k < 4; k++)
+        diamond(dl, ImVec2(k & 1 ? x1 - in : x0 + in, k & 2 ? y1 - in - 58 * s : y0 + in), 5 * s, RGB3(GOLD, ease));
+
+    // the game's question
+    char prompt[512];
+    if (!WideCharToMultiByte(CP_UTF8, 0, sw_kbd_prompt()[0] ? sw_kbd_prompt() : L"Enter a name", -1, prompt, sizeof prompt, NULL, NULL))
+        snprintf(prompt, sizeof prompt, "Enter a name");
+    float hx = x0 + 48 * s, hy = y0 + 24 * s;
+    text(dl, big, fbig, ImVec2(hx, hy), RGB3(INK, ease), prompt);
+    float ry = hy + fbig + 12 * s;
+    dl->AddLine(ImVec2(x0 + 40 * s, ry), ImVec2(x1 - 40 * s, ry), RGB3(GOLD, 0.8f * ease), 1.2f * s);
+    diamond(dl, ImVec2((x0 + x1) / 2, ry), 4.5f * s, RGB3(GOLD, ease));
+
+    // the text box: what is typed (pad or PC keyboard), the blinking cursor, the count
+    float bx0 = x0 + 48 * s, bx1 = x1 - 48 * s, by0 = ry + 16 * s, by1 = by0 + 56 * s;
+    dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), RGB3(CREAM, ease), 10 * s);
+    dl->AddRect(ImVec2(bx0, by0), ImVec2(bx1, by1), RGB3(NAVY, ease), 10 * s, 0, 2 * s);
+    char before[1600], all[1600];
+    {
+        wchar_t tmp[501];
+        wcsncpy(tmp, g_text, (size_t)g_caret);
+        tmp[g_caret] = 0;
+        WideCharToMultiByte(CP_UTF8, 0, tmp, -1, before, sizeof before, NULL, NULL);
+        WideCharToMultiByte(CP_UTF8, 0, g_text, -1, all, sizeof all, NULL, NULL);
+    }
+    float tyy = (by0 + by1) / 2 - fbig / 2, tx = bx0 + 18 * s;
+    if (g_len) text(dl, big, fbig, ImVec2(tx, tyy), RGB3(INK, ease), all);
+    float cx = tx + text_size(big, fbig, before).x + 1 * s;
+    if (fmodf((float)ImGui::GetTime(), 1.0f) < 0.6f)
+        dl->AddRectFilled(ImVec2(cx, tyy + 3 * s), ImVec2(cx + 2.5f * s, tyy + fbig - 3 * s), RGB3(NAVY, ease));
+    {
+        char cnt[32];
+        snprintf(cnt, sizeof cnt, "%d / %d", g_len, sw_kbd_max());
+        ImVec2 ts = text_size(small, fsm, cnt);
+        text(dl, small, fsm, ImVec2(bx1 - 16 * s - ts.x, (by0 + by1) / 2 - ts.y / 2), RGB3(MUTED, ease), cnt);
+    }
+    const char *note = g_cancel_armed ? "Press again to cancel - the game gets no name"
+                     : ImGui::GetTime() - g_msg_t < 2.5 ? g_msg : "You can also type on your keyboard";
+    text(dl, small, fsm, ImVec2(bx0 + 6 * s, by1 + 6 * s), g_cancel_armed || ImGui::GetTime() - g_msg_t < 2.5 ? C(168, 64, 47, ease) : RGB3(MUTED, ease), note);
+
+    // the keys
+    float gx0 = x0 + 48 * s, gy0 = by1 + 30 * s;
+    for (int i = 0; i < g_nkeys; i++) {
+        const Key &k = g_keys[i];
+        ImVec2 p0(gx0 + k.x0 * kw + kg / 2, gy0 + k.row * (kh + kg)), p1(gx0 + k.x1 * kw - kg / 2, p0.y + kh);
+        ImGui::SetCursorScreenPos(p0);
+        char id[16];
+        snprintf(id, sizeof id, "##key%d", i);
+        bool clicked = ImGui::InvisibleButton(id, ImVec2(p1.x - p0.x, p1.y - p0.y));
+        if (ImGui::IsItemHovered() && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) g_sel = i;
+        bool on = g_sel == i, lit = g_flash[i] > 0;
+        bool special = k.id < 0, active = (k.id == K_SHIFT && g_shift) || (k.id == K_SYMS && g_page);
+        ImU32 fill = on ? RGB3(NAVY, ease) : lit ? RGB3(GOLD, ease) : active ? RGB3(NAVYSOFT, ease)
+                   : special ? C(232, 220, 192, ease) : RGB3(CREAM, ease);
+        dl->AddRectFilled(ImVec2(p0.x, p0.y + 2 * s), ImVec2(p1.x, p1.y + 2 * s), C(190, 172, 132, ease), 8 * s);   // its edge
+        dl->AddRectFilled(p0, p1, fill, 8 * s);
+        if (on) dl->AddRect(ImVec2(p0.x - 2 * s, p0.y - 2 * s), ImVec2(p1.x + 2 * s, p1.y + 2 * s), RGB3(GOLD, ease), 9 * s, 0, 2.5f * s);
+        char lab[16];
+        ImFont *f = body;
+        float fz = fb;
+        switch (k.id) {
+        case K_SHIFT: snprintf(lab, sizeof lab, "%s", g_shift == 2 ? "CAPS" : "Shift"); f = small; fz = fsm; break;
+        case K_SYMS: snprintf(lab, sizeof lab, "%s", g_page ? "abc" : "\xc3\xa9#+"); f = small; fz = fsm; break;
+        case K_SPACE: snprintf(lab, sizeof lab, "Space"); f = small; fz = fsm; break;
+        case K_DEL: snprintf(lab, sizeof lab, "Delete"); f = small; fz = fsm; break;
+        case K_OK: snprintf(lab, sizeof lab, "OK"); break;
+        default: {
+            wchar_t ch[2] = {kPages[g_page][k.id / 11][k.id % 11], 0};
+            if (caps) ch[0] = (wchar_t)towupper(ch[0]);
+            WideCharToMultiByte(CP_UTF8, 0, ch, -1, lab, sizeof lab, NULL, NULL);
+        }
+        }
+        ImVec2 ts = text_size(f, fz, lab);
+        ImU32 ink = on ? RGB3(CREAM, ease) : k.id == K_OK ? RGB3(NAVY, ease) : RGB3(INK, ease);
+        text(dl, f, fz, ImVec2((p0.x + p1.x) / 2 - ts.x / 2, (p0.y + p1.y) / 2 - ts.y / 2), ink, lab);
+        if (clicked) { g_sel = i; press(k); if (!g_inited) break; }
+    }
+
+    // hint bar: the pad buttons, as in the game menu
+    float hb0 = y1 - 58 * s;
+    dl->AddRectFilled(ImVec2(x0 + 1.5f * s, hb0), ImVec2(x1 - 1.5f * s, y1 - 1.5f * s), RGB3(NAVY, ease), R,
+                      ImDrawFlags_RoundCornersBottom);
+    {
+        struct Hh { const char *b; const char *t; bool round; };
+        static const Hh hs[] = {{"A", "Type", true}, {"B", "Delete", true}, {"Y", "Space", true}, {"X", "\xc3\xa9#+", true},
+                                {"L  R", "Cursor", false}, {"+", "OK", true}, {"-", "Cancel", true}};
+        float hx2 = x0 + 44 * s, cyy = hb0 + 29 * s;
+        for (const Hh &h : hs) {
+            ImVec2 bs = text_size(small, fsm, h.b);
+            float bw = h.round ? fsm * 1.24f : bs.x + fsm * 1.2f;
+            badge(dl, small, fsm, ImVec2(hx2 + bw / 2, cyy), h.b, h.round, ease);
+            text(dl, small, fsm, ImVec2(hx2 + bw + 8 * s, cyy - fsm / 2 - 1), RGB3(CREAM, ease), h.t);
+            hx2 += bw + 8 * s + text_size(small, fsm, h.t).x + 26 * s;
+        }
+        const char *brand = "Kimo's Lodestar";
+        ImVec2 ts = text_size(small, fsm, brand);
+        if (hx2 + ts.x < x1 - 40 * s) text(dl, small, fsm, ImVec2(x1 - 44 * s - ts.x, cyy - fsm / 2 - 1), RGB3(CREAM, 0.6f * ease), brand);
+    }
+    ImGui::End();
+}
+
 // ---- present-path hooks
 extern "C" int ovl_frame(const MenuTarget *t)
 {
@@ -1329,6 +1631,8 @@ extern "C" int ovl_frame(const MenuTarget *t)
     ImGui::NewFrame();
     if (opening) gm::g_open_t = 0;
     if (!open) {
+    } else if (sw_menu_overlay_page() == SW_OVL_KBD) {
+        layout_kbd((float)t->width, (float)t->height, scale);
     } else if (sw_menu_overlay_page() == SW_OVL_MENU) {
         gm::g_mods_from_menu = 0;
         layout_menu((float)t->width, (float)t->height, scale);
