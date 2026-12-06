@@ -237,6 +237,42 @@ static int vk_up(const MenuTarget *t)
     return 1;
 }
 
+// CJK: Windows' Japanese, Korean and Chinese fonts merged into the menu's fonts - kana, jamo and punctuation always,
+// other characters (kanji, hangul syllables) as the keyboard meets them (font_need: the atlas is built again)
+static ImWchar g_cjk_more[2048];
+static int g_cjk_n;
+static int g_font_rebuild;
+static void font_need(const wchar_t *t)
+{
+    for (; *t; t++) {
+        wchar_t c = *t;
+        if (c < 0x2e80) continue;
+        bool have = false;
+        for (int i = 0; i < g_cjk_n && !have; i++) have = g_cjk_more[i] == c;
+        if (!have && g_cjk_n < 2048) { g_cjk_more[g_cjk_n++] = (ImWchar)c; g_font_rebuild = 1; }
+    }
+}
+static void merge_cjk(ImFontAtlas *fa, const char *win, float size)
+{
+    static ImVector<ImWchar> ranges;
+    ranges.clear();
+    ImFontGlyphRangesBuilder rb;
+    static const ImWchar base[] = {0x3000, 0x30ff, 0x3130, 0x318f, 0xff01, 0xff5e, 0};
+    rb.AddRanges(base);
+    for (int i = 0; i < g_cjk_n; i++) rb.AddChar(g_cjk_more[i]);
+    rb.BuildRanges(&ranges);
+    static const char *const files[] = {"YuGothM.ttc", "msgothic.ttc", "malgun.ttf", "msyh.ttc"};   // first has it, wins
+    for (const char *f : files) {
+        char q[MAX_PATH + 32];
+        snprintf(q, sizeof q, "%s\\Fonts\\%s", win, f);
+        if (GetFileAttributesA(q) == INVALID_FILE_ATTRIBUTES) continue;
+        ImFontConfig mc;
+        mc.MergeMode = true;
+        mc.OversampleH = 1;
+        mc.PixelSnapH = true;
+        fa->AddFontFromFileTTF(q, size, &mc, ranges.Data);
+    }
+}
 static int fonts_up(float scale)
 {
     ImFontAtlas *fa = ImGui::GetIO().Fonts;
@@ -250,6 +286,7 @@ static int fonts_up(float scale)
     snprintf(p, sizeof p, "%s\\Fonts\\segoeui.ttf", win);
     ImFont *body = GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES ? fa->AddFontFromFileTTF(p, 22.0f * scale, &fc, ranges) : NULL;
     if (!body) { ImFontConfig d; d.SizePixels = 15.0f * scale; fa->AddFontDefault(&d); }
+    merge_cjk(fa, win, 22.0f * scale);
     snprintf(p, sizeof p, "%s\\Fonts\\segoeuib.ttf", win);
     g_font_title = GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES ? fa->AddFontFromFileTTF(p, 34.0f * scale, &fc, ranges) : NULL;
     {   // the game menu: a serif for its title and tabs (journal feel), a small sans for hints; fall back to Segoe UI
@@ -259,12 +296,14 @@ static int fonts_up(float scale)
         int serif = GetFileAttributesA(q) != INVALID_FILE_ATTRIBUTES;
         g_font_serif_big = serif ? fa->AddFontFromFileTTF(q, 40.0f * scale, &fc, ranges) : g_font_title;
         g_font_serif = serif ? fa->AddFontFromFileTTF(q, 26.0f * scale, &fc, ranges) : g_font_title;
+        if (serif) merge_cjk(fa, win, 26.0f * scale);
         snprintf(q, sizeof q, "%s\\Fonts\\segoeui.ttf", win);
         g_font_small = GetFileAttributesA(q) != INVALID_FILE_ATTRIBUTES ? fa->AddFontFromFileTTF(q, 18.0f * scale, &fc, ranges) : NULL;
+        if (g_font_small) merge_cjk(fa, win, 18.0f * scale);
     }
     {   // the frame-rate counter: Bahnschrift (Windows 10 and later), Segoe UI Bold / Segoe UI before that
         char q[MAX_PATH + 32];
-        snprintf(q, sizeof q, "%s\Fonts\bahnschrift.ttf", win);
+        snprintf(q, sizeof q, "%s\\Fonts\\bahnschrift.ttf", win);
         int bahn = GetFileAttributesA(q) != INVALID_FILE_ATTRIBUTES;
         g_font_hud_big = bahn ? fa->AddFontFromFileTTF(q, 30.0f * scale, &fc, ranges) : g_font_title;
         g_font_hud = bahn ? fa->AddFontFromFileTTF(q, 17.0f * scale, &fc, ranges) : g_font_small;
@@ -1318,32 +1357,75 @@ namespace kb {
 using namespace gm;
 struct Key { int row; float x0, x1; int id; };          // id: index into the page's characters, or a special
 enum { K_SHIFT = -1, K_SYMS = -2, K_SPACE = -3, K_DEL = -4, K_OK = -5 };
-static const wchar_t *const kPages[2][4] = {
-    {L"1234567890-", L"qwertyuiop/", L"asdfghjkl:'", L"zxcvbnm,.?!"},
-    {L"1234567890=", L"@#$%&*()_+\"", L"\x00e9\x00e8\x00ea\x00eb\x00e0\x00e2\x00e4\x00e7\x00f1\x00f6\x00fc",
-     L"\x00ef\x00ee\x00f4\x00f9\x00fb\x00e1\x00ed\x00f3\x00fa;~"},
+// The modes (X or the mode key cycles them).  Kana: the three keys at the end of the last row change the kana before
+// the cursor (voiced, semi-voiced, small), as on a Japanese keyboard.  Hangul: the letters join into syllables.
+enum { P_ABC, P_SYM, P_HIRA, P_KATA, P_HANGUL, P_COUNT };
+struct Page { const wchar_t *rows[4]; int cols; const char *name; };
+static const Page kPages[P_COUNT] = {
+    {{L"1234567890-", L"qwertyuiop/", L"asdfghjkl:'", L"zxcvbnm,.?!"}, 11, "abc"},
+    {{L"1234567890=;", L"@#$%&*()_+\"~",
+      L"\x00e9\x00e8\x00ea\x00eb\x00e0\x00e2\x00e4\x00e7\x00f1\x00f6\x00fc\x0153",
+      L"\x00ef\x00ee\x00f4\x00f9\x00fb\x00e1\x00ed\x00f3\x00fa\x00df\x00a1\x00bf"}, 12, "\xc3\xa9#+"},
+    {{L"\x3042\x3044\x3046\x3048\x304a\x304b\x304d\x304f\x3051\x3053\x3055\x3057\x3059",
+      L"\x305b\x305d\x305f\x3061\x3064\x3066\x3068\x306a\x306b\x306c\x306d\x306e\x306f",
+      L"\x3072\x3075\x3078\x307b\x307e\x307f\x3080\x3081\x3082\x3084\x3086\x3088\x3089",
+      L"\x308a\x308b\x308c\x308d\x308f\x3092\x3093\x30fc\x309b\x309c\x5c0f\x3001\x3002"}, 13, "\xe3\x81\x82"},
+    {{L"\x30a2\x30a4\x30a6\x30a8\x30aa\x30ab\x30ad\x30af\x30b1\x30b3\x30b5\x30b7\x30b9",
+      L"\x30bb\x30bd\x30bf\x30c1\x30c4\x30c6\x30c8\x30ca\x30cb\x30cc\x30cd\x30ce\x30cf",
+      L"\x30d2\x30d5\x30d8\x30db\x30de\x30df\x30e0\x30e1\x30e2\x30e4\x30e6\x30e8\x30e9",
+      L"\x30ea\x30eb\x30ec\x30ed\x30ef\x30f2\x30f3\x30fc\x309b\x309c\x5c0f\x3001\x3002"}, 13, "\xe3\x82\xa2"},
+    {{L"1234567890-",
+      L"\x3142\x3148\x3137\x3131\x3145\x315b\x3155\x3151\x3150\x3154!",
+      L"\x3141\x3134\x3147\x3139\x314e\x3157\x3153\x314f\x3163.,",
+      L"\x314b\x314c\x314a\x314d\x3160\x315c\x3161?~'\""}, 11, "\xed\x95\x9c"},
 };
+static const wchar_t K_DAKU = 0x309b, K_HANDAKU = 0x309c, K_SMALL = 0x5c0f;
 static Key g_keys[64];
-static int g_nkeys, g_sel, g_page, g_shift, g_inited, g_len, g_caret, g_cancel_armed;
+static int g_nkeys, g_sel, g_page, g_shift, g_inited, g_len, g_caret, g_cancel_armed, g_built = -1;
+static int g_compose;                                    // hangul: the syllable before the cursor can still take letters
 static wchar_t g_text[501];
 static float g_flash[64];                                // a key lit by a PC key press (seconds left)
 static double g_msg_t = -10;
 static char g_msg[96];
 static uint64_t g_raw_prev;
 
-static void build(void)
+static int cols(void) { return kPages[g_page].cols; }
+static wchar_t page_char(int p, int id) { int c = kPages[p].cols; return kPages[p].rows[id / c][id % c]; }
+static void build(void)                                  // the keys of this mode (x in columns of the mode)
 {
+    int keep_row = g_nkeys ? g_keys[g_sel].row : 0;
+    float keep_x = g_nkeys ? (g_keys[g_sel].x0 + g_keys[g_sel].x1) / 2 / (float)kPages[g_built < 0 ? 0 : g_built].cols : 0;
+    int n = cols();
     g_nkeys = 0;
     for (int r = 0; r < 4; r++)
-        for (int c = 0; c < 11; c++) g_keys[g_nkeys++] = {r, (float)c, (float)c + 1, r * 11 + c};
+        for (int c = 0; c < n; c++) g_keys[g_nkeys++] = {r, (float)c, (float)c + 1, r * n + c};
     const struct { float w; int id; } bottom[] = {{2, K_SHIFT}, {1.5f, K_SYMS}, {4.5f, K_SPACE}, {1.5f, K_DEL}, {1.5f, K_OK}};
-    float x = 0;
-    for (const auto &b : bottom) { g_keys[g_nkeys++] = {4, x, x + b.w, b.id}; x += b.w; }
+    float x = 0, k = n / 11.0f;
+    for (const auto &b : bottom) { g_keys[g_nkeys++] = {4, x, x + b.w * k, b.id}; x += b.w * k; }
+    g_built = g_page;
+    int best = 0;                                        // the same place on the new keys
+    float bd = 1e9f;
+    for (int i = 0; i < g_nkeys; i++) {
+        if (g_keys[i].row != keep_row) continue;
+        float d = fabsf((g_keys[i].x0 + g_keys[i].x1) / 2 / n - keep_x);
+        if (d < bd) { bd = d; best = i; }
+    }
+    g_sel = best;
+}
+static wchar_t shifted(wchar_t ch)                       // Shift on this mode
+{
+    if (g_page == P_HANGUL) {
+        static const wchar_t from[] = L"\x3142\x3148\x3137\x3131\x3145\x3150\x3154", to[] = L"\x3143\x3149\x3138\x3132\x3146\x3152\x3156";
+        for (int i = 0; from[i]; i++) if (from[i] == ch) return to[i];
+        return ch;
+    }
+    if (g_page == P_HIRA || g_page == P_KATA) return ch;
+    return (wchar_t)towupper(ch);
 }
 static wchar_t key_char(int id)
 {
-    wchar_t ch = kPages[g_page][id / 11][id % 11];
-    return g_shift ? (wchar_t)towupper(ch) : ch;
+    wchar_t ch = page_char(g_page, id);
+    return g_shift ? shifted(ch) : ch;
 }
 static void say(const char *m) { snprintf(g_msg, sizeof g_msg, "%s", m); g_msg_t = ImGui::GetTime(); }
 static void put(wchar_t ch)
@@ -1352,6 +1434,78 @@ static void put(wchar_t ch)
     memmove(g_text + g_caret + 1, g_text + g_caret, (size_t)(g_len - g_caret + 1) * sizeof(wchar_t));
     g_text[g_caret++] = ch;
     g_len++;
+}
+// ---- hangul: compatibility jamo -> syllables (initial 19, vowel 21, final 27)
+static const wchar_t kL[] = L"\x3131\x3132\x3134\x3137\x3138\x3139\x3141\x3142\x3143\x3145\x3146\x3147\x3148\x3149\x314a\x314b\x314c\x314d\x314e";
+static const wchar_t kT[] = L"\x3131\x3132\x3133\x3134\x3135\x3136\x3137\x3139\x313a\x313b\x313c\x313d\x313e\x313f\x3140\x3141\x3142\x3144\x3145\x3146\x3147\x3148\x314a\x314b\x314c\x314d\x314e";
+static int idx(const wchar_t *set, wchar_t c) { for (int i = 0; set[i]; i++) if (set[i] == c) return i; return -1; }
+static int vowel(wchar_t c) { return c >= 0x314f && c <= 0x3163 ? c - 0x314f : -1; }
+static wchar_t syl(int l, int v, int t) { return (wchar_t)(0xac00 + (l * 21 + v) * 28 + t); }
+static const struct { wchar_t a, b, ab; } kVV[] = {{0x3157, 0x314f, 0x3158}, {0x3157, 0x3150, 0x3159}, {0x3157, 0x3163, 0x315a},
+    {0x315c, 0x3153, 0x315d}, {0x315c, 0x3154, 0x315e}, {0x315c, 0x3163, 0x315f}, {0x3161, 0x3163, 0x3162}};
+static const struct { wchar_t a, b, ab; } kTT[] = {{0x3131, 0x3145, 0x3133}, {0x3134, 0x3148, 0x3135}, {0x3134, 0x314e, 0x3136},
+    {0x3139, 0x3131, 0x313a}, {0x3139, 0x3141, 0x313b}, {0x3139, 0x3142, 0x313c}, {0x3139, 0x3145, 0x313d},
+    {0x3139, 0x314c, 0x313e}, {0x3139, 0x314d, 0x313f}, {0x3139, 0x314e, 0x3140}, {0x3142, 0x3145, 0x3144}};
+static bool hangul_join(wchar_t c)                       // c joined to the syllable before the cursor (true), else typed
+{
+    if (!g_compose || !g_caret) return false;
+    wchar_t p = g_text[g_caret - 1];
+    int v = vowel(c);
+    if (p >= 0xac00 && p <= 0xd7a3) {
+        int n = p - 0xac00, l = n / (21 * 28), pv = n / 28 % 21, t = n % 28;
+        if (v < 0) {                                         // a consonant: the final, or a double final
+            if (!t) { int ti = idx(kT, c); if (ti < 0) return false; g_text[g_caret - 1] = syl(l, pv, ti + 1); return true; }
+            for (const auto &d : kTT)
+                if (kT[t - 1] == d.a && c == d.b) { g_text[g_caret - 1] = syl(l, pv, idx(kT, d.ab) + 1); return true; }
+            return false;
+        }
+        if (!t) {                                            // a vowel after a vowel: a double vowel
+            for (const auto &d : kVV)
+                if (0x314f + pv == d.a && c == d.b) { g_text[g_caret - 1] = syl(l, vowel(d.ab), 0); return true; }
+            return false;
+        }
+        wchar_t fin = kT[t - 1], keep = 0, move = fin;      // a vowel after a final: the final starts the next syllable
+        for (const auto &d : kTT) if (d.ab == fin) { keep = d.a; move = d.b; }
+        int nl = idx(kL, move);
+        if (nl < 0 || g_len >= sw_kbd_max()) return false;
+        g_text[g_caret - 1] = syl(l, pv, keep ? idx(kT, keep) + 1 : 0);
+        memmove(g_text + g_caret + 1, g_text + g_caret, (size_t)(g_len - g_caret + 1) * sizeof(wchar_t));
+        g_text[g_caret++] = syl(nl, v, 0);
+        g_len++;
+        return true;
+    }
+    if (v >= 0 && idx(kL, p) >= 0) { g_text[g_caret - 1] = syl(idx(kL, p), v, 0); return true; }   // consonant + vowel
+    if (v >= 0 && vowel(p) >= 0)
+        for (const auto &d : kVV) if (p == d.a && c == d.b) { g_text[g_caret - 1] = d.ab; return true; }
+    return false;
+}
+// ---- kana: voiced / semi-voiced / small forms of the kana before the cursor (hiragana; katakana is +0x60)
+static wchar_t kana_mod(wchar_t c, wchar_t how)
+{
+    int kata = c >= 0x30a1 && c <= 0x30f6;
+    int h = kata ? c - 0x60 : c;
+    if (h < 0x3041 || h > 0x3096) return 0;
+    int r = 0;
+    if (how == K_DAKU) {
+        if (h == 0x3046) r = 0x3094; else if (h == 0x3094) r = 0x3046;     // u <-> vu
+        else if (h >= 0x304b && h <= 0x3069) {                                // ka .. do: base and voiced alternate
+            int base = 0;
+            if (h <= 0x3062) base = h - ((h - 0x304b) & 1);
+            else if (h == 0x3064 || h == 0x3065) base = 0x3064;          // tsu (small tsu has none)
+            else if (h >= 0x3066) base = h - ((h - 0x3066) & 1);
+            if (base) r = h == base ? base + 1 : base;
+        } else if (h >= 0x306f && h <= 0x307d) {                              // ha .. po: base, voiced, semi-voiced
+            int base = h - (h - 0x306f) % 3;
+            r = h == base + 1 ? base : base + 1;
+        }
+    } else if (how == K_HANDAKU) {
+        if (h >= 0x306f && h <= 0x307d) { int base = h - (h - 0x306f) % 3; r = h == base + 2 ? base : base + 2; }
+    } else {                                                                  // small
+        static const int big[] = {0x3042, 0x3044, 0x3046, 0x3048, 0x304a, 0x3064, 0x3084, 0x3086, 0x3088, 0x308f};
+        for (int b2 : big) { if (h == b2) r = b2 - 1; else if (h == b2 - 1) r = b2; }
+    }
+    if (!r) return 0;
+    return (wchar_t)(kata && r != 0x3094 ? r + 0x60 : kata ? 0x30f4 : r);
 }
 static void del(void)
 {
@@ -1377,22 +1531,31 @@ static void press(const Key &k)
     g_cancel_armed = 0;
     switch (k.id) {
     case K_SHIFT: g_shift = !g_shift; break;
-    case K_SYMS: g_page = !g_page; break;
-    case K_SPACE: put(L' '); break;
-    case K_DEL: del(); break;
+    case K_SYMS: g_page = (g_page + 1) % P_COUNT; g_compose = 0; break;
+    case K_SPACE: put(L' '); g_compose = 0; break;
+    case K_DEL: del(); g_compose = 0; break;
     case K_OK: finish(1); break;
-    default: put(key_char(k.id)); if (g_shift == 1) g_shift = 0; break;   // Shift: one capital (2: Caps, held on)
+    default: {
+        wchar_t ch = key_char(k.id);
+        if (ch == K_DAKU || ch == K_HANDAKU || ch == K_SMALL) {   // changes the kana before the cursor
+            wchar_t m = g_caret ? kana_mod(g_text[g_caret - 1], ch) : 0;
+            if (m) g_text[g_caret - 1] = m;
+            else say("No kana before the cursor to change");
+            break;
+        }
+        if (g_page == P_HANGUL && (idx(kL, ch) >= 0 || vowel(ch) >= 0)) {
+            if (!hangul_join(ch)) put(ch);
+            g_compose = 1;
+        } else { put(ch); g_compose = 0; }
+        if (g_shift == 1) g_shift = 0;                        // Shift: one capital (2: Caps, held on)
+        break;
+    }
     }
 }
 static void flash_char(wchar_t ch)                       // the grid key for a letter typed on the PC keyboard
 {
-    for (int p = 0; p < 2; p++)
-        for (int i = 0; i < 44; i++)
-            if (towlower(kPages[p][i / 11][i % 11]) == towlower(ch)) {
-                if (p != g_page) return;                     // on the other page: nothing to light
-                g_flash[i] = 0.35f;
-                return;
-            }
+    for (int i = 0; i < 4 * cols(); i++)                 // on this mode's keys (another mode's: nothing lit)
+        if (towlower(page_char(g_page, i)) == towlower(ch)) { g_flash[i] = 0.35f; return; }
     if (ch == L' ') for (int i = 0; i < g_nkeys; i++) if (g_keys[i].id == K_SPACE) g_flash[i] = 0.35f;
 }
 static int nearest(int row, float cx)                    // the key of that row under x (up / down)
@@ -1418,7 +1581,8 @@ static void layout_kbd(float W, float H, float s)
         wcsncpy(g_text, sw_kbd_initial(), 500);
         g_text[sw_kbd_max() < 500 ? sw_kbd_max() : 500] = 0;
         g_len = g_caret = (int)wcslen(g_text);
-        g_sel = 0; g_page = 0; g_shift = 0; g_cancel_armed = 0; g_msg_t = -10;
+        g_sel = 0; g_page = 0; g_shift = 0; g_cancel_armed = 0; g_msg_t = -10; g_compose = 0; g_nkeys = 0;
+        build();
         g_raw_prev = sw_menu_pad_raw();                   // a button held now counts once let go
         memset(g_flash, 0, sizeof g_flash);
         g_open_t = 0;
@@ -1426,6 +1590,8 @@ static void layout_kbd(float W, float H, float s)
         io.InputQueueCharacters.resize(0);
     }
     sw_kbd_drawn();
+    font_need(sw_kbd_prompt());
+    font_need(g_text);
     g_open_t += io.DeltaTime;
     float a = g_open_t / 0.16f;
     a = a > 1 ? 1 : a;
@@ -1455,10 +1621,11 @@ static void layout_kbd(float W, float H, float s)
     if (!g_inited) return;                               // OK answered it
     if (rep(ImGuiKey_GamepadFaceRight)) { del(); g_cancel_armed = 0; }
     if (rep(ImGuiKey_GamepadFaceUp)) { put(L' '); g_cancel_armed = 0; }
-    if (rep(ImGuiKey_GamepadL1) && g_caret > 0) g_caret--;
-    if (rep(ImGuiKey_GamepadR1) && g_caret < g_len) g_caret++;
+    if (rep(ImGuiKey_GamepadL1) && g_caret > 0) { g_caret--; g_compose = 0; }
+    if (rep(ImGuiKey_GamepadR1) && g_caret < g_len) { g_caret++; g_compose = 0; }
     if (down & (1ull << 4)) g_shift = g_shift ? 0 : 2;  // left stick click: Caps on / off
-    if (tap(ImGuiKey_GamepadFaceLeft)) g_page = !g_page;
+    if (tap(ImGuiKey_GamepadFaceLeft)) { g_page = (g_page + 1) % P_COUNT; g_compose = 0; }
+    if (g_built != g_page) build();
     bool minus = (raw >> 11) & 1, plus = (raw >> 10) & 1;
     if ((down >> 10) & 1 && !minus) { finish(1); if (!g_inited) return; }
     if ((down >> 11) & 1 && !plus) {                     // Minus: cancel (twice: the name typed is lost)
@@ -1470,6 +1637,7 @@ static void layout_kbd(float W, float H, float s)
         ImWchar ch = io.InputQueueCharacters[i];
         if (ch < 32 || ch == 127) continue;
         put((wchar_t)ch);
+        g_compose = 0;
         flash_char((wchar_t)ch);
         g_cancel_armed = 0;
     }
@@ -1479,14 +1647,37 @@ static void layout_kbd(float W, float H, float s)
         g_caret++;
         del();
     }
-    if (rep(ImGuiKey_LeftArrow) && g_caret > 0) g_caret--;
-    if (rep(ImGuiKey_RightArrow) && g_caret < g_len) g_caret++;
+    if (rep(ImGuiKey_LeftArrow) && g_caret > 0) { g_caret--; g_compose = 0; }
+    if (rep(ImGuiKey_RightArrow) && g_caret < g_len) { g_caret++; g_compose = 0; }
     if (tap(ImGuiKey_Home)) g_caret = 0;
     if (tap(ImGuiKey_End)) g_caret = g_len;
     if (tap(ImGuiKey_Enter) || tap(ImGuiKey_KeypadEnter)) { finish(1); if (!g_inited) return; }
     if (tap(ImGuiKey_Escape)) {
         if (g_cancel_armed) { finish(0); return; }
         g_cancel_armed = 1;
+    }
+    {   // test: SW_KBD_SCRIPT=<keys> presses the on-screen keys with those characters, one a frame ('>' the mode key,
+        // '#' OK), as the A button does
+        static wchar_t script[256];
+        static int pos = -1;
+        if (pos < 0) {
+            script[0] = 0;                               // wide: getenv would turn kana / hangul into '?'
+            if (!GetEnvironmentVariableW(L"SW_KBD_SCRIPT", script, 256)) script[0] = 0;
+            pos = 0;
+        }
+        if (script[pos]) {
+            wchar_t ch = script[pos++];
+            for (int i = 0; i < g_nkeys; i++) {
+                const Key &k = g_keys[i];
+                if ((ch == L'>' && k.id == K_SYMS) || (ch == L'#' && k.id == K_OK) || (k.id >= 0 && key_char(k.id) == ch)) {
+                    g_sel = i;
+                    press(k);
+                    break;
+                }
+            }
+            if (!g_inited) return;
+            if (g_built != g_page) build();
+        }
     }
     for (int i = 0; i < 64; i++) g_flash[i] = g_flash[i] > io.DeltaTime ? g_flash[i] - io.DeltaTime : 0;
     bool caps = g_shift || io.KeyShift;
@@ -1501,7 +1692,7 @@ static void layout_kbd(float W, float H, float s)
                                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollWithMouse);
     ImDrawList *dl = ImGui::GetWindowDrawList();
     float pw = W * 0.86f < 1060 * s ? W * 0.86f : 1060 * s;
-    float kw = (pw - 96 * s) / 11, kh = kw * 0.72f < 66 * s ? kw * 0.72f : 66 * s, kg = 6 * s;
+    float kw11 = (pw - 96 * s) / 11, kw = (pw - 96 * s) / cols(), kh = kw11 * 0.72f < 66 * s ? kw11 * 0.72f : 66 * s, kg = 6 * s;
     float ph = 26 * s + fbig + 18 * s + 64 * s + 30 * s + 5 * (kh + kg) + 20 * s + 58 * s;
     if (ph > H * 0.96f) ph = H * 0.96f;
     float x0 = (W - pw) / 2, x1 = x0 + pw, y1 = H - 24 * s + (1 - ease) * 30 * s, y0 = y1 - ph;
@@ -1562,7 +1753,7 @@ static void layout_kbd(float W, float H, float s)
         bool clicked = ImGui::InvisibleButton(id, ImVec2(p1.x - p0.x, p1.y - p0.y));
         if (ImGui::IsItemHovered() && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) g_sel = i;
         bool on = g_sel == i, lit = g_flash[i] > 0;
-        bool special = k.id < 0, active = (k.id == K_SHIFT && g_shift) || (k.id == K_SYMS && g_page);
+        bool special = k.id < 0, active = k.id == K_SHIFT && g_shift;
         ImU32 fill = on ? RGB3(NAVY, ease) : lit ? RGB3(GOLD, ease) : active ? RGB3(NAVYSOFT, ease)
                    : special ? C(232, 220, 192, ease) : RGB3(CREAM, ease);
         dl->AddRectFilled(ImVec2(p0.x, p0.y + 2 * s), ImVec2(p1.x, p1.y + 2 * s), C(190, 172, 132, ease), 8 * s);   // its edge
@@ -1573,13 +1764,13 @@ static void layout_kbd(float W, float H, float s)
         float fz = fb;
         switch (k.id) {
         case K_SHIFT: snprintf(lab, sizeof lab, "%s", g_shift == 2 ? "CAPS" : "Shift"); f = small; fz = fsm; break;
-        case K_SYMS: snprintf(lab, sizeof lab, "%s", g_page ? "abc" : "\xc3\xa9#+"); f = small; fz = fsm; break;
+        case K_SYMS: snprintf(lab, sizeof lab, "%s  >", kPages[(g_page + 1) % P_COUNT].name); f = small; fz = fsm; break;
         case K_SPACE: snprintf(lab, sizeof lab, "Space"); f = small; fz = fsm; break;
         case K_DEL: snprintf(lab, sizeof lab, "Delete"); f = small; fz = fsm; break;
         case K_OK: snprintf(lab, sizeof lab, "OK"); break;
         default: {
-            wchar_t ch[2] = {kPages[g_page][k.id / 11][k.id % 11], 0};
-            if (caps) ch[0] = (wchar_t)towupper(ch[0]);
+            wchar_t ch[2] = {page_char(g_page, k.id), 0};
+            if (caps) ch[0] = shifted(ch[0]);
             WideCharToMultiByte(CP_UTF8, 0, ch, -1, lab, sizeof lab, NULL, NULL);
         }
         }
@@ -1595,7 +1786,7 @@ static void layout_kbd(float W, float H, float s)
                       ImDrawFlags_RoundCornersBottom);
     {
         struct Hh { const char *b; const char *t; bool round; };
-        static const Hh hs[] = {{"A", "Type", true}, {"B", "Delete", true}, {"Y", "Space", true}, {"X", "\xc3\xa9#+", true},
+        static const Hh hs[] = {{"A", "Type", true}, {"B", "Delete", true}, {"Y", "Space", true}, {"X", "Mode", true},
                                 {"L  R", "Cursor", false}, {"+", "OK", true}, {"-", "Cancel", true}};
         float hx2 = x0 + 44 * s, cyy = hb0 + 29 * s;
         for (const Hh &h : hs) {
@@ -1653,6 +1844,7 @@ extern "C" int ovl_frame(const MenuTarget *t)
         if (scale < least) scale = least;
     }
     scale = (float)(int)(scale * 8 + 0.5f) / 8;         // steps of 1/8: the atlas is not rebuilt for a pixel of resizing
+    if (g_font_rebuild) { g_font_rebuild = 0; g_font_scale = 0; }   // characters the keyboard needs (font_need)
     if (!vk_up(t) || (g_font_scale != scale && !fonts_up(scale))) {
         fprintf(stderr, "[overlay] Dear ImGui Vulkan set-up failed: overlay off for this session\n");
         g_failed = 1;
