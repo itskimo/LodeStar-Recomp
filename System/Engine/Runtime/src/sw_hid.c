@@ -589,6 +589,10 @@ static void poll(NpadState *s)
         for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
             if (p.buttons & map[i].from) b |= map[i].to;
         s->lx = p.lx; s->ly = p.ly; s->rx = p.rx; s->ry = p.ry;
+        static int cap_was;                     /* the pad's Capture button: a screenshot, as on the Switch */
+        int cap = (p.buttons & SW_BTN_CAPTURE) != 0;
+        if (cap && !cap_was && !sw_menu_overlay_open() && !sw_menu_is_open()) sw_menu_request(SW_MENU_ACT_SCREENSHOT);
+        cap_was = cap;
     }
 #if defined(_WIN32)
     keymap_load();

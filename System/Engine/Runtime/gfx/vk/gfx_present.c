@@ -536,7 +536,11 @@ static void save_capture(const char *path) {
         px[i + 2] = g_cap_ptr[i + (bgra ? 0 : 2)];
         px[i + 3] = 255;
     }
-    rt_write_png(path, px, (uint32_t)g_cap_w, (uint32_t)g_cap_h);
+    if (!strncmp(path, "screenshots/shot_", 17)) {   /* the menu's "Take screenshot": a PNG in Pictures\LodeStar */
+        extern void sw_shot_save(const uint8_t *rgba, uint32_t w, uint32_t h);   /* ui/sw_shot.cpp */
+        sw_shot_save(px, (uint32_t)g_cap_w, (uint32_t)g_cap_h);
+    } else
+        rt_write_png(path, px, (uint32_t)g_cap_w, (uint32_t)g_cap_h);
     free(px);
     rt_log("gfx: menu test shot %s (%dx%d)", path, g_cap_w, g_cap_h);
 }

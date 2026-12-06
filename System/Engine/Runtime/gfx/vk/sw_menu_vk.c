@@ -14,7 +14,7 @@
  *   F4  mods menu on / off (the Dear ImGui overlay, ui/sw_overlay.cpp; also "Mods" in this menu)
  * Screenshot hook (test tools): SW_SHOT_FRAMES=300,600,... / SW_SHOT_EVERY=N /
  * SW_SHOT_RANGE=a-b save presented frames as screenshots/frame_NNNNN.png.bmp;
- * the menu's "Take screenshot" saves screenshots/shot_<date>_<time>.png.bmp. */
+ * the menu's "Take screenshot" saves a PNG in Pictures\LodeStar (ui/sw_shot.cpp). */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdint.h>
@@ -334,11 +334,10 @@ static void run_actions(uint64_t frame)
     case SW_MENU_ACT_SCREENSHOT: {
         SYSTEMTIME st;
         GetLocalTime(&st);
-        CreateDirectoryA("screenshots", NULL);
         snprintf(g_shot_name, sizeof g_shot_name, "screenshots/shot_%04u%02u%02u_%02u%02u%02u.png",
                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
         g_shot_frame = frame + 2;   /* the menu is closed by then */
-        rt_log("menu: screenshot %s.bmp", g_shot_name);
+        rt_log("menu: screenshot (Pictures\\LodeStar)");
         break;
     }
     case SW_MENU_ACT_QUIT:
@@ -354,7 +353,7 @@ static void run_actions(uint64_t frame)
 int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot)
 {
     static char path[MAX_PATH];
-    static int init, every, f1_was, f3_was, f4_was, f10_was;
+    static int init, every, f1_was, f3_was, f4_was, f10_was, f12_was;
     static unsigned long long r0 = 1, r1 = 0;
     static const char *list;
     if (!init) {
@@ -373,6 +372,8 @@ int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot)
         int f3 = front && (GetAsyncKeyState(VK_F3) & 0x8000) != 0;
         int f4 = front && (GetAsyncKeyState(VK_F4) & 0x8000) != 0;
         int f10 = front && (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
+        int f12 = front && (GetAsyncKeyState(VK_F12) & 0x8000) != 0;   /* screenshot (also the pad's Capture) */
+        if (f12 && !f12_was && !sw_menu_overlay_open() && !sw_menu_is_open()) sw_menu_request(SW_MENU_ACT_SCREENSHOT);
         if (f1 && !f1_was && !sw_menu_overlay_open()) sw_menu_toggle();
         if ((f3 && !f3_was) || (f10 && !f10_was))   /* off, frame rate, compact, detailed */
             sw_menu_set_fps_counter((sw_menu_fps_counter() + 1) % 4);
@@ -380,7 +381,7 @@ int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot)
             if (sw_menu_overlay_open() && sw_menu_overlay_page() == SW_OVL_MODS) sw_menu_overlay_set(0);
             else sw_menu_overlay_open_page(SW_OVL_MODS);
         }
-        f1_was = f1; f3_was = f3; f4_was = f4; f10_was = f10;
+        f1_was = f1; f3_was = f3; f4_was = f4; f10_was = f10; f12_was = f12;
     }
     fps_measure();
     {   /* test hook: SW_MENU_TEST=<frame> opens the menu at that presented frame (with SW_SHOT_FRAMES) */
@@ -390,6 +391,9 @@ int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot)
             test_at = -1;
             if (!sw_menu_overlay_open()) sw_menu_toggle();
         }
+        static long long shot_at = -2;                /* SW_SHOT_TEST=<frame>: "Take screenshot" at that frame */
+        if (shot_at == -2) { const char *e = getenv("SW_SHOT_TEST"); shot_at = e ? atoll(e) : -1; }
+        if (shot_at >= 0 && frame >= (uint64_t)shot_at) { shot_at = -1; sw_menu_request(SW_MENU_ACT_SCREENSHOT); }
     }
     run_actions(frame);
     {   /* test switch SW_RES_AT=<frame>:<scale>[,...]: resolution scale changes at those frames, as the menu makes them */
