@@ -55,6 +55,9 @@ uint64_t sw_menu_pad_age_ms(void);         /* since the last poll */
 void sw_menu_toast(const char *msg);
 /* Rumble (src/sw_input.c): the game's vibration for motor 0 / 1 (left / right), and its strength 0 - 100 %. */
 void sw_input_rumble(int motor, float amp_low, float amp_high);
+/* the kind of controller in use, for button names: 0 Switch style (none, Nintendo, other), 1 Xbox, 2 PlayStation */
+enum { SW_PAD_STYLE_SWITCH, SW_PAD_STYLE_XBOX, SW_PAD_STYLE_PS };
+int  sw_input_pad_style(void);
 int  sw_rumble_strength(void);
 void sw_rumble_set_strength(int pct);
 int  sw_menu_toast_get(char *out, int n, int *age_ms);

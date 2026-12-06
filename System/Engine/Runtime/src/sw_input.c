@@ -903,6 +903,19 @@ static volatile ULONGLONG g_rum_at;
 static int g_rum_strength = -1;
 static WORD g_rum_sent[2];
 static int g_rum_slot = -1;
+int sw_input_pad_style(void)
+{
+    static int forced = -2;                                        /* SW_PAD_STYLE=switch|xbox|ps (tests) */
+    if (forced == -2) {
+        const char *e = getenv("SW_PAD_STYLE");
+        forced = !e ? -1 : !strcmp(e, "ps") ? SW_PAD_STYLE_PS : !strcmp(e, "xbox") ? SW_PAD_STYLE_XBOX : SW_PAD_STYLE_SWITCH;
+    }
+    if (forced >= 0) return forced;
+    if (sw_menu_pad_age_ms() > 5000) return SW_PAD_STYLE_SWITCH;   /* no controller answering */
+    if (g_use[0] == 'x') return SW_PAD_STYLE_XBOX;
+    if (g_use[0] == 'j' && !strncmp(g_use + 2, "054C", 4)) return SW_PAD_STYLE_PS;   /* Sony */
+    return SW_PAD_STYLE_SWITCH;
+}
 void sw_input_rumble(int motor, float amp_low, float amp_high)
 {
     if (motor < 0 || motor > 1) return;

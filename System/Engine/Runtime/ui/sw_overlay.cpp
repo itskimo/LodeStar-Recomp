@@ -1075,10 +1075,41 @@ static void diamond(ImDrawList *dl, ImVec2 c, float r, ImU32 col)
 {
     dl->AddQuadFilled(ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y), col);
 }
+/* A hint's Switch button as the controller in use names it (sw_input_pad_style): Xbox and PlayStation by position (the
+ * Switch's A, on the right, is Xbox B and PlayStation Circle).  PlayStation's face buttons are drawn as shapes ("@o",
+ * "@x", "@t", "@s"); a name longer than a letter becomes a pill. */
+static const char *pad_label(const char *sw, bool *round)
+{
+    int st = sw_input_pad_style();
+    if (st == SW_PAD_STYLE_SWITCH) return sw;
+    static const char *const map[][3] = {
+        {"A", "B", "@o"}, {"B", "A", "@x"}, {"X", "Y", "@t"}, {"Y", "X", "@s"}, {"+", "Menu", "Options"},
+        {"-", "View", "Create"}, {"L  R", "LB  RB", "L1  R1"}, {"ZL", "LT", "L2"}, {"ZR", "RT", "R2"}};
+    for (auto &m : map)
+        if (!strcmp(sw, m[0])) {
+            const char *t = m[st == SW_PAD_STYLE_XBOX ? 1 : 2];
+            if (t[0] != '@' && strlen(t) > 1) *round = false;
+            return t;
+        }
+    return sw;
+}
 static void badge(ImDrawList *dl, ImFont *f, float size, ImVec2 c, const char *t, bool round, float a)
 {   // a pad button as in the game's hints: a cream disc / pill with the letter in navy
-    ImVec2 ts = text_size(f, size, t);
     float r = size * 0.62f;
+    if (t[0] == '@') {                                   // PlayStation: the shape, in navy on the cream disc
+        dl->AddCircleFilled(c, r, RGB3(CREAM, a), 24);
+        ImU32 col = RGB3(NAVY, a);
+        float k = r * 0.5f, th = size * 0.11f;
+        switch (t[1]) {
+        case 'o': dl->AddCircle(c, k, col, 20, th); break;
+        case 'x': dl->AddLine(ImVec2(c.x - k, c.y - k), ImVec2(c.x + k, c.y + k), col, th);
+                  dl->AddLine(ImVec2(c.x - k, c.y + k), ImVec2(c.x + k, c.y - k), col, th); break;
+        case 's': dl->AddRect(ImVec2(c.x - k * 0.85f, c.y - k * 0.85f), ImVec2(c.x + k * 0.85f, c.y + k * 0.85f), col, 0, 0, th); break;
+        case 't': dl->AddTriangle(ImVec2(c.x, c.y - k), ImVec2(c.x + k, c.y + k * 0.75f), ImVec2(c.x - k, c.y + k * 0.75f), col, th); break;
+        }
+        return;
+    }
+    ImVec2 ts = text_size(f, size, t);
     if (round) dl->AddCircleFilled(c, r, RGB3(CREAM, a), 24);
     else dl->AddRectFilled(ImVec2(c.x - ts.x / 2 - r * 0.6f, c.y - r * 0.8f), ImVec2(c.x + ts.x / 2 + r * 0.6f, c.y + r * 0.8f),
                            RGB3(CREAM, a), r * 0.5f);
@@ -1364,9 +1395,11 @@ static void layout_menu(float W, float H, float s)
         float hx2 = x0 + 48 * s, cy = by0 + 29 * s;
         for (int hi = 0; hi < hn; hi++) {
             const H &h = hs[hi];
-            ImVec2 bs = text_size(small, fsm, h.b);
-            float bw = h.round ? fsm * 1.24f : bs.x + fsm * 1.2f;
-            badge(dl, small, fsm, ImVec2(hx2 + bw / 2, cy), h.b, h.round, ease);
+            bool round = h.round;
+            const char *lb = pad_label(h.b, &round);
+            ImVec2 bs = text_size(small, fsm, lb);
+            float bw = round ? fsm * 1.24f : bs.x + fsm * 1.2f;
+            badge(dl, small, fsm, ImVec2(hx2 + bw / 2, cy), lb, round, ease);
             text(dl, small, fsm, ImVec2(hx2 + bw + 8 * s, cy - fsm / 2 - 1), RGB3(CREAM, ease), h.t);
             hx2 += bw + 8 * s + text_size(small, fsm, h.t).x + 34 * s;
         }
@@ -1817,9 +1850,11 @@ static void layout_kbd(float W, float H, float s)
                                 {"L  R", "Cursor", false}, {"+", "OK", true}, {"-", "Cancel", true}};
         float hx2 = x0 + 44 * s, cyy = hb0 + 29 * s;
         for (const Hh &h : hs) {
-            ImVec2 bs = text_size(small, fsm, h.b);
-            float bw = h.round ? fsm * 1.24f : bs.x + fsm * 1.2f;
-            badge(dl, small, fsm, ImVec2(hx2 + bw / 2, cyy), h.b, h.round, ease);
+            bool round = h.round;
+            const char *lb = pad_label(h.b, &round);
+            ImVec2 bs = text_size(small, fsm, lb);
+            float bw = round ? fsm * 1.24f : bs.x + fsm * 1.2f;
+            badge(dl, small, fsm, ImVec2(hx2 + bw / 2, cyy), lb, round, ease);
             text(dl, small, fsm, ImVec2(hx2 + bw + 8 * s, cyy - fsm / 2 - 1), RGB3(CREAM, ease), h.t);
             hx2 += bw + 8 * s + text_size(small, fsm, h.t).x + 26 * s;
         }
