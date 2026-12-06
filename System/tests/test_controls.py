@@ -169,3 +169,15 @@ def test_auto_profiles_file_matches_runtime():
     src = (ROOT / "Engine" / "Runtime" / "src" / "sw_input.c").read_text(encoding="utf-8")
     assert f'"{controls.AUTO_FILE}"' in src
     assert not set('"\\') - controls._BAD
+
+
+def test_known_generic_controller_layout():
+    # SDL's controller database (launcher/pad_db.json): an Ipega-style pad (1949:0402) has A on button 2, not 3
+    known = controls.gen_defaults_for("j:1949:0402")
+    assert known["A"] == ["B2"] and known["B"] == ["B1"] and known["X"] == ["B5"] and known["Y"] == ["B4"]
+    assert controls.gen_defaults_for("j:054C:0CE6") is None and controls.gen_defaults_for("x0") is None
+    p = controls.normalize_pad({"device": "j:1949:0402", "gmap": controls.GEN_DEFAULTS})
+    assert p["gmap"]["A"] == ["B2"]                                   # the untouched guess: replaced
+    own = {**controls.GEN_DEFAULTS, "A": ["B9"]}
+    assert controls.normalize_pad({"device": "j:1949:0402", "gmap": own})["gmap"]["A"] == ["B9"]   # kept
+    assert controls.normalize_pad({"device": "any"})["gmap"] == controls.GEN_DEFAULTS

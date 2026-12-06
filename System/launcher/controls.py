@@ -220,6 +220,22 @@ GEN_DEFAULTS: dict[str, list[str]] = {
     "DPAD_UP": ["POV_UP"], "DPAD_DOWN": ["POV_DOWN"], "DPAD_LEFT": ["POV_LEFT"], "DPAD_RIGHT": ["POV_RIGHT"],
 }
 GEN_AXES_DEFAULT = {"lx": "X", "ly": "Y", "rx": "Z", "ry": "R"}   # runtime g_gax
+_PAD_DB: dict | None = None
+
+
+def gen_defaults_for(device: str) -> dict[str, list[str]] | None:
+    """The Switch layout by position of a generic controller SDL's controller database knows (pad_db.json, made by
+    Engine/Tools/make_pad_db.py; the runtime has the same, pad_db.h), from its id j:VVVV:PPPP[:n]; None otherwise."""
+    global _PAD_DB
+    if not str(device).startswith("j:"):
+        return None
+    if _PAD_DB is None:
+        try:
+            _PAD_DB = json.loads((Path(__file__).with_name("pad_db.json")).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            _PAD_DB = {}
+    e = _PAD_DB.get(device[2:11].upper())
+    return {n: list(e["gmap"].get(n, [])) for n, _ in PAD_ACTIONS} if e else None
 PAD_OPTION_DEFAULTS = {"device": "any", "swap_sticks": False, "invert_ly": False, "invert_ry": False,
                        "deadzone": 8}
 
@@ -273,6 +289,9 @@ def normalize_pad(p: dict) -> dict:
                 out[k] = d
         else:
             out[k] = bool(v)
+    known = gen_defaults_for(out["device"])
+    if known and out["gmap"] == GEN_DEFAULTS:          # the untouched PlayStation-order guess: its own order
+        out["gmap"] = known
     return out
 
 

@@ -22,6 +22,7 @@ void sw_input_init(void)
 #include <windows.h>
 #include <mmsystem.h>
 #include "sw_menu.h"
+#include "pad_db.h"
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "advapi32.lib")
 
@@ -196,6 +197,21 @@ static volatile LONG g_pick_gen;            /* bumped when the controller to rea
 static char g_use[32], g_use_label[64];     /* the controller read at the last poll: x0, j:054C:0CE6[:n]; its name */
 static int g_cfg_last_id = -1;              /* the HID id the chosen controller had (for "nearest") */
 static void auto_reset(void);
+/* Generic controllers number their buttons differently: the PlayStation order above is only a guess.  For one SDL's
+ * controller database knows (pad_db.h, by VID:PID) its own order replaces the guess - while the layout in use is
+ * still exactly the guess (nothing changed by hand), and for "Reset to the default layout". */
+static int g_db_i = -1;                     /* kPadDb entry of the HID controller in use, -1 none */
+static int padb_find(int vid, int pid)
+{
+    for (int i = 0; i < (int)(sizeof kPadDb / sizeof *kPadDb); i++)
+        if (kPadDb[i].vid == vid && kPadDb[i].pid == pid) return i;
+    return -1;
+}
+static void padb_layout(int i, signed char m[18][4])
+{
+    memset(m, -1, 18 * 4);
+    for (int b = 0; b < 18; b++) m[b][0] = kPadDb[i].in[b];
+}
 static int g_pm_swap, g_pm_inv_ly, g_pm_inv_ry, g_pm_dead;
 
 static void parse_list(char *val, signed char out[4], int generic)
@@ -548,6 +564,25 @@ static int poll_joy(SwPadState *out)
                 if (joy_find(g_cfg_kind, g_cfg_slot, g_cfg_vid, g_cfg_pid, g_cfg_nth) == cur) g_cfg_last_id = cur;
         }
         g_raw_g_at = GetTickCount64();
+        {
+            static int db_vid = -1, db_pid = -1;
+            if (g_joy[cur].vid != db_vid || g_joy[cur].pid != db_pid) {
+                db_vid = g_joy[cur].vid;
+                db_pid = g_joy[cur].pid;
+                g_db_i = padb_find(db_vid, db_pid);
+            }
+            if (g_db_i >= 0 && !memcmp(g_gm, g_gm_default, sizeof g_gm)) {   /* the untouched guess: its own order */
+                signed char m[18][4];
+                padb_layout(g_db_i, m);
+                memcpy(g_gm, m, sizeof m);
+                static int logged = -1;
+                if (logged != g_db_i) {
+                    logged = g_db_i;
+                    fprintf(stderr, "[input] %s (%04X:%04X): its own button order (SDL controller database)\n",
+                            g_joy[cur].name, db_vid, db_pid);
+                }
+            }
+        }
         for (int b = 0; b < 18; b++)
             for (int k = 0; k < 4; k++)
                 if (g_gm[b][k] >= 0 && pressed[(int)g_gm[b][k]]) { out->buttons |= 1u << b; break; }
@@ -655,7 +690,11 @@ void sw_pad_assign(int layout, int b, int input)
 void sw_pad_clear(int layout, int b) { if (b >= 0 && b < 18) memset((layout ? g_gm : g_pm)[b], -1, 4); }
 void sw_pad_reset(int layout)
 {
-    if (layout) { memcpy(g_gm, g_gm_default, sizeof g_gm); memcpy(g_gax, g_gax_default, sizeof g_gax); }
+    if (layout) {
+        if (g_db_i >= 0) padb_layout(g_db_i, g_gm);         /* this controller's own order */
+        else memcpy(g_gm, g_gm_default, sizeof g_gm);
+        memcpy(g_gax, g_gax_default, sizeof g_gax);
+    }
     else memcpy(g_pm, g_pm_default, sizeof g_pm);
 }
 void sw_pad_options(int *dz, int *swap, int *ily, int *iry)

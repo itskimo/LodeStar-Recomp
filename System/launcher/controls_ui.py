@@ -700,7 +700,9 @@ class ControlsWindow:
     def _p_set_device(self) -> None:
         i = self.p_dev_labels.index(self.p_dev.get()) if self.p_dev.get() in self.p_dev_labels else 0
         self.pad["device"] = self.p_dev_ids[i]
+        self.pad = controls.normalize_pad(self.pad)    # a known generic controller: its own button order
         self._p_save()
+        self._p_refresh()
         n = len(self.p_dev_ids) - 1
         self.p_status.set(f"The game will use: {self.p_dev_labels[i].strip()}." +
                           ("" if n else "  (No controller connected right now.)"))
