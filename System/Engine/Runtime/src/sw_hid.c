@@ -70,37 +70,74 @@ static int k_map[K_COUNT][4] = {
     {VK_UP}, {VK_DOWN}, {VK_LEFT}, {VK_RIGHT}, {'A'}, {'D'}, {'W'}, {'S'},
     {VK_NUMPAD4}, {VK_NUMPAD6}, {VK_NUMPAD8}, {VK_NUMPAD5, VK_NUMPAD2}};
 
+/* Mouse settings in the same file (MOUSE_CAMERA=0|1, MOUSE_SENS=0.1..10, MOUSE_INVERT_Y=0|1) override the
+ * SW_MOUSE_* variables, so a change made in the game menu applies at once. */
+static int g_mouse_on = -1, g_mouse_inv;
+static double g_mouse_sens = 1.0;
+static int g_mouse_file_on = -1, g_mouse_file_inv = -1;
+static double g_mouse_file_sens;
+
+/* The file is read at start and again whenever it changes (checked twice a second): the game menu's Controls page
+ * (ui/sw_overlay.cpp) rewrites it. */
 static void keymap_load(void)
 {
-    static int done;
-    if (done) return;
-    done = 1;
+    static ULONGLONG next_check;
+    static FILETIME seen;
+    static int have_seen;
+    static const int k_default[K_COUNT][4] = {
+        {VK_RETURN, VK_SPACE, 'K'}, {VK_BACK, 'L'}, {'I'}, {'J'}, {'Q'}, {'E'}, {'1'}, {'3'},
+        {VK_TAB, 'P'}, {'M'}, {VK_LSHIFT}, {'R'},
+        {VK_UP}, {VK_DOWN}, {VK_LEFT}, {VK_RIGHT}, {'A'}, {'D'}, {'W'}, {'S'},
+        {VK_NUMPAD4}, {VK_NUMPAD6}, {VK_NUMPAD8}, {VK_NUMPAD5, VK_NUMPAD2}};
+    ULONGLONG t = GetTickCount64();
+    if (t < next_check) return;
+    next_check = t + 500;
     const char *path = getenv("SW_KEYMAP");
-    if (!path || !*path) return;
+    if (!path || !*path) { next_check = ~0ull; return; }
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &fa)) {
+        if (!have_seen) { fprintf(stderr, "[hid] SW_KEYMAP: cannot open %s, default keys\n", path); have_seen = 1; }
+        return;
+    }
+    if (have_seen && !CompareFileTime(&fa.ftLastWriteTime, &seen)) return;
+    int reload = have_seen;
     FILE *f = fopen(path, "r");
-    if (!f) { fprintf(stderr, "[hid] SW_KEYMAP: cannot open %s, default keys\n", path); return; }
+    if (!f) return;                       /* being written: next check */
+    seen = fa.ftLastWriteTime;
+    have_seen = 1;
+    int map[K_COUNT][4];
+    memcpy(map, k_default, sizeof map);
+    int m_on = -1, m_inv = -1;
+    double m_sens = 0;
     char line[256];
     int n = 0;
     while (fgets(line, sizeof line, f)) {
         char *eq = strchr(line, '=');
         if (!eq || line[0] == '#') continue;
         *eq = 0;
+        if (!strcmp(line, "MOUSE_CAMERA")) { m_on = atoi(eq + 1) != 0; continue; }
+        if (!strcmp(line, "MOUSE_INVERT_Y")) { m_inv = atoi(eq + 1) != 0; continue; }
+        if (!strcmp(line, "MOUSE_SENS")) { m_sens = atof(eq + 1); continue; }
         for (int a = 0; a < K_COUNT; a++) {
             if (strcmp(line, k_names[a])) continue;
-            memset(k_map[a], 0, sizeof k_map[a]);
+            memset(map[a], 0, sizeof map[a]);
             char *p = eq + 1;
             for (int i = 0; i < 4 && *p;) {
                 char *end;
                 long v = strtol(p, &end, 10);
                 if (end == p) break;
-                if (v > 0 && v < 256) k_map[a][i++] = (int)v;
+                if (v > 0 && v < 256) map[a][i++] = (int)v;
                 p = *end == ',' ? end + 1 : end;
             }
             n++;
         }
     }
     fclose(f);
-    fprintf(stderr, "[hid] key bindings from %s (%d actions)\n", path, n);
+    memcpy(k_map, map, sizeof k_map);     /* read on this (the polling) thread only */
+    g_mouse_file_on = m_on;
+    g_mouse_file_inv = m_inv;
+    g_mouse_file_sens = m_sens >= 0.1 && m_sens <= 10 ? m_sens : 0;
+    fprintf(stderr, "[hid] key bindings %sfrom %s (%d actions)\n", reload ? "reloaded " : "", path, n);
 }
 
 static int down(int action)
@@ -116,8 +153,8 @@ static int down(int action)
  * (0.1..10, default 1) scales it, SW_MOUSE_INVERT_Y=1 flips up/down.  F2
  * frees / captures the cursor again.  Mouse buttons are bound like keys
  * (VK_LBUTTON=1, VK_RBUTTON=2, VK_MBUTTON=4, X1=5, X2=6) in SW_KEYMAP. */
-static int g_mouse_on = -1, g_mouse_inv, g_mouse_captured = 1, g_mouse_active;
-static double g_mouse_sens = 1.0, g_mouse_vx, g_mouse_vy;
+static int g_mouse_captured = 1, g_mouse_active;
+static double g_mouse_vx, g_mouse_vy;
 static HCURSOR g_mouse_blank, g_mouse_old;
 static HWND g_mouse_wnd;
 static LARGE_INTEGER g_mouse_t, g_mouse_fq;
@@ -131,23 +168,22 @@ static void mouse_release(void)
     g_mouse_vx = g_mouse_vy = 0;
 }
 
+static void mouse_env_init(void);
+
 static void mouse_look(NpadState *s, int focused)
 {
-    if (g_mouse_on < 0) {
-        const char *e = getenv("SW_MOUSE_CAMERA");
-        g_mouse_on = e && *e == '1';
-        e = getenv("SW_MOUSE_SENS");
-        if (e && atof(e) > 0) g_mouse_sens = atof(e);
-        e = getenv("SW_MOUSE_INVERT_Y");
-        g_mouse_inv = e && *e == '1';
-        QueryPerformanceFrequency(&g_mouse_fq);
-        if (g_mouse_on) {
-            BYTE andm[128], xorm[128];
-            memset(andm, 0xFF, sizeof andm); memset(xorm, 0, sizeof xorm);
-            g_mouse_blank = CreateCursor(GetModuleHandleA(NULL), 0, 0, 32, 32, andm, xorm);
-        }
+    mouse_env_init();
+    if (!g_mouse_fq.QuadPart) QueryPerformanceFrequency(&g_mouse_fq);
+    /* the key map file's MOUSE_* lines (the Controls window) win over the start-up variables */
+    if (g_mouse_file_on >= 0) g_mouse_on = g_mouse_file_on;
+    if (g_mouse_file_inv >= 0) g_mouse_inv = g_mouse_file_inv;
+    if (g_mouse_file_sens > 0) g_mouse_sens = g_mouse_file_sens;
+    if (!g_mouse_on) { mouse_release(); return; }
+    if (!g_mouse_blank) {
+        BYTE andm[128], xorm[128];
+        memset(andm, 0xFF, sizeof andm); memset(xorm, 0, sizeof xorm);
+        g_mouse_blank = CreateCursor(GetModuleHandleA(NULL), 0, 0, 32, 32, andm, xorm);
     }
-    if (!g_mouse_on) return;
     if (!focused) { mouse_release(); return; }
     {   /* F2: free / capture the cursor */
         static int prev;
@@ -194,6 +230,144 @@ static void mouse_look(NpadState *s, int focused)
     int32_t mx = (int32_t)(vx * STICK_MAX), my = (int32_t)(vy * STICK_MAX);
     if (abs(mx) > abs(s->rx)) s->rx = mx;
     if (abs(my) > abs(s->ry)) s->ry = my;
+}
+
+/* ---- the game menu's Keyboard and mouse page (sw_menu.h, ui/sw_overlay.cpp) */
+static const char *const k_labels[K_COUNT] = {   /* launcher/controls.py ACTIONS (in k_names order) */
+    "A  (confirm / talk)", "B  (back / dodge)", "X", "Y", "L", "R", "ZL  (aim)", "ZR  (throw)",
+    "+  (menu)", "-  (map)", "Left stick click", "Right stick click",
+    "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Move left", "Move right", "Move up", "Move down",
+    "Camera left", "Camera right", "Camera up", "Camera down"};
+/* the order the launcher lists them in (Move / Camera up, down, left, right) */
+static const int k_order[K_COUNT] = {K_A, K_B, K_X, K_Y, K_L, K_R, K_ZL, K_ZR, K_PLUS, K_MINUS, K_L3, K_R3,
+                                     K_UP, K_DOWN, K_LEFT, K_RIGHT, K_LS_UP, K_LS_DOWN, K_LS_LEFT, K_LS_RIGHT,
+                                     K_RS_UP, K_RS_DOWN, K_RS_LEFT, K_RS_RIGHT};
+static const int k_defaults[K_COUNT][4] = {
+    {VK_RETURN, VK_SPACE, 'K'}, {VK_BACK, 'L'}, {'I'}, {'J'}, {'Q'}, {'E'}, {'1'}, {'3'},
+    {VK_TAB, 'P'}, {'M'}, {VK_LSHIFT}, {'R'},
+    {VK_UP}, {VK_DOWN}, {VK_LEFT}, {VK_RIGHT}, {'A'}, {'D'}, {'W'}, {'S'},
+    {VK_NUMPAD4}, {VK_NUMPAD6}, {VK_NUMPAD8}, {VK_NUMPAD5, VK_NUMPAD2}};
+
+int sw_keys_count(void) { return K_COUNT; }
+const char *sw_keys_label(int i) { return i >= 0 && i < K_COUNT ? k_labels[k_order[i]] : "?"; }
+int sw_keys_get(int i, int out[4])
+{
+    int n = 0;
+    if (i < 0 || i >= K_COUNT) return 0;
+    for (int k = 0; k < 4; k++) if (k_map[k_order[i]][k]) out[n++] = k_map[k_order[i]][k];
+    return n;
+}
+void sw_keys_set(int i, const int keys[4])
+{
+    if (i < 0 || i >= K_COUNT) return;
+    int row[4] = {0}, n = 0;
+    for (int k = 0; k < 4; k++)
+        if (keys[k] > 0 && keys[k] < 256) {
+            int dup = 0;
+            for (int j = 0; j < n; j++) dup |= row[j] == keys[k];
+            if (!dup) row[n++] = keys[k];
+        }
+    memcpy(k_map[k_order[i]], row, sizeof row);
+}
+void sw_keys_reset_all(void) { memcpy(k_map, k_defaults, sizeof k_map); }
+
+const char *sw_key_name(int vk)   /* launcher/controls.py key_name */
+{
+    static char b[8][24];
+    static int slot;
+    static const struct { int vk; const char *n; } names[] = {
+        {VK_RETURN, "Enter"}, {VK_SPACE, "Space"}, {VK_BACK, "Backspace"}, {VK_TAB, "Tab"}, {VK_SHIFT, "Shift"},
+        {VK_LSHIFT, "Left Shift"}, {0xA1, "Right Shift"}, {17, "Ctrl"}, {0xA2, "Left Ctrl"}, {0xA3, "Right Ctrl"},
+        {18, "Alt"}, {0xA4, "Left Alt"}, {0xA5, "Right Alt"}, {20, "Caps Lock"}, {27, "Esc"}, {VK_LEFT, "Left"},
+        {VK_UP, "Up"}, {VK_RIGHT, "Right"}, {VK_DOWN, "Down"}, {33, "Page Up"}, {34, "Page Down"}, {35, "End"},
+        {36, "Home"}, {45, "Insert"}, {46, "Delete"}, {0xBA, ";"}, {0xBB, "="}, {0xBC, ","}, {0xBD, "-"},
+        {0xBE, "."}, {0xBF, "/"}, {0xC0, "`"}, {0xDB, "["}, {0xDC, "\\"}, {0xDD, "]"}, {0xDE, "'"},
+        {0x6A, "Num *"}, {0x6B, "Num +"}, {0x6D, "Num -"}, {0x6E, "Num ."}, {0x6F, "Num /"},
+        {VK_LBUTTON, "Left mouse"}, {VK_RBUTTON, "Right mouse"}, {VK_MBUTTON, "Middle mouse"},
+        {VK_XBUTTON1, "Mouse 4"}, {VK_XBUTTON2, "Mouse 5"}};
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (names[i].vk == vk) return names[i].n;
+    char *o = b[slot++ & 7];
+    if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) snprintf(o, 24, "%c", vk);
+    else if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) snprintf(o, 24, "Num %d", vk - VK_NUMPAD0);
+    else if (vk >= VK_F1 && vk <= VK_F24) snprintf(o, 24, "F%d", vk - VK_F1 + 1);
+    else snprintf(o, 24, "Key %d", vk);
+    return o;
+}
+
+static void mouse_env_init(void)
+{
+    if (g_mouse_on >= 0) return;
+    const char *e = getenv("SW_MOUSE_CAMERA");
+    g_mouse_on = e && *e == '1';
+    e = getenv("SW_MOUSE_SENS");
+    if (e && atof(e) > 0) g_mouse_sens = atof(e);
+    e = getenv("SW_MOUSE_INVERT_Y");
+    g_mouse_inv = e && *e == '1';
+}
+void sw_mouse_get(int *camera, double *sens, int *invert_y)
+{
+    mouse_env_init();
+    *camera = g_mouse_file_on >= 0 ? g_mouse_file_on : g_mouse_on;
+    *sens = g_mouse_file_sens > 0 ? g_mouse_file_sens : g_mouse_sens;
+    *invert_y = g_mouse_file_inv >= 0 ? g_mouse_file_inv : g_mouse_inv;
+}
+void sw_mouse_set(int camera, double sens, int invert_y)
+{
+    mouse_env_init();
+    g_mouse_file_on = camera != 0;
+    g_mouse_file_sens = sens < 0.1 ? 0.1 : sens > 10 ? 10 : sens;
+    g_mouse_file_inv = invert_y != 0;
+}
+
+/* writes a file whole or not at all (a reader never sees half of it) */
+static int write_atomic(const char *path, const char *text)
+{
+    char tmp[1100];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return 0;
+    size_t n = strlen(text);
+    int ok = fwrite(text, 1, n, f) == n;
+    ok &= fclose(f) == 0;
+    if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) { DeleteFileA(tmp); return 0; }
+    return 1;
+}
+void sw_keys_save(void)
+{
+    static char txt[8192], js[8192];
+    int cam, inv;
+    double sens;
+    sw_mouse_get(&cam, &sens, &inv);
+    size_t t = 0, j = 0;
+    t += (size_t)snprintf(txt + t, sizeof txt - t, "# written by the launcher (Controls); NAME=Windows virtual-key codes\n");
+    j += (size_t)snprintf(js + j, sizeof js - j, "{");
+    for (int i = 0; i < K_COUNT; i++) {
+        int a = k_order[i];
+        t += (size_t)snprintf(txt + t, sizeof txt - t, "%s=", k_names[a]);
+        j += (size_t)snprintf(js + j, sizeof js - j, "%s\n \"%s\": [", i ? "," : "", k_names[a]);
+        int n = 0;
+        for (int k = 0; k < 4; k++) {
+            if (!k_map[a][k]) continue;
+            t += (size_t)snprintf(txt + t, sizeof txt - t, "%s%d", n ? "," : "", k_map[a][k]);
+            j += (size_t)snprintf(js + j, sizeof js - j, "%s\n  %d", n ? "," : "", k_map[a][k]);
+            n++;
+        }
+        t += (size_t)snprintf(txt + t, sizeof txt - t, "\n");
+        j += (size_t)snprintf(js + j, sizeof js - j, n ? "\n ]" : "]");
+    }
+    snprintf(js + j, sizeof js - j, "\n}");
+    snprintf(txt + t, sizeof txt - t, "MOUSE_CAMERA=%d\nMOUSE_SENS=%.2f\nMOUSE_INVERT_Y=%d\n", cam, sens, inv);
+    char p[1024];
+    const char *km = getenv("SW_KEYMAP");
+    if (km && *km && !write_atomic(km, txt)) fprintf(stderr, "[hid] cannot write %s\n", km);
+    sw_settings_path("controls.json", p, sizeof p);
+    if (!write_atomic(p, js)) fprintf(stderr, "[hid] cannot write %s\n", p);
+    char m[256];
+    snprintf(m, sizeof m, "{\n \"camera\": %s,\n \"sens\": %.2f,\n \"invert_y\": %s\n}", cam ? "true" : "false", sens,
+             inv ? "true" : "false");
+    sw_settings_path("mouse.json", p, sizeof p);
+    if (!write_atomic(p, m)) fprintf(stderr, "[hid] cannot write %s\n", p);
+    fprintf(stderr, "[hid] key bindings saved (game menu)\n");
 }
 #endif
 

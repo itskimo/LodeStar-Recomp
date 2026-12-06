@@ -463,14 +463,18 @@ extern "C" void sw_fg_set(int n);
 extern "C" int sw_fg_effective(void);        // the multiplier in use (limited by the monitor)
 
 namespace gm {
-enum { T_GRAPHICS, T_WORLD, T_SOUND, T_CONTROLS, T_GAME, T_DEBUG, T_COUNT };
+enum { T_GRAPHICS, T_WORLD, T_SOUND, T_CONTROLS, T_GAME, T_DEBUG, T_COUNT,
+       T_KEYS = T_COUNT, T_PADS, T_ALL };              // T_KEYS / T_PADS: the Controls tab's pages (no tab of their own)
 static const char *kTabs[T_COUNT] = {"Display", "World", "Sound", "Controls", "Game", "Debug"};
-enum Kind { K_CHOICE, K_TOGGLE, K_SLIDER, K_ACTION, K_INFO };
+enum Kind { K_CHOICE, K_TOGGLE, K_SLIDER, K_ACTION, K_INFO, K_BIND };
 struct Row { Kind kind; const char *label, *help; int id; };
 enum {
     R_FPS, R_FRAMEGEN, R_DRAWDIST, R_DETAILDIST, R_NPCDIST, R_RES, R_DLAA, R_UPSCALE, R_SHARP, R_COLORS, R_SHADOW, R_ANISO, R_PRESENT, R_COUNTER, R_FULLSCREEN, R_VOLUME, R_SOUND, R_CONTINUE, R_MODS, R_SHOT, R_QUIT,
     R_PRESET, R_RESET, R_SPEED, R_I_CAM, R_I_CPU, R_I_GPU,
-    R_I_MENU, R_I_FPS, R_I_PERF, R_I_MODS, R_I_FULL, R_I_REMAP
+    R_I_MENU, R_I_FPS, R_I_PERF, R_I_MODS, R_I_FULL, R_KEYS, R_PAD,
+    R_M_CAM, R_M_SENS, R_M_INV, R_KB_RESET, R_I_PADKIND, R_PAD_DZ, R_PAD_SWAP, R_PAD_ILY, R_PAD_IRY, R_PAD_RESET,
+    R_PROF, R_PROF_SAVE, R_PROF_NEW, R_PROF_DEL,
+    R_KB0 = 1000, R_PB0 = 2000                            // + the action / Switch button
 };
 static const Row kGraphics[] = {
     {K_CHOICE, "Preset", "Sets the World and Display options together. The higher presets put the extra work on the graphics card and keep Simulation distance (processor work) low.", R_PRESET},
@@ -497,12 +501,13 @@ static const Row kSound[] = {
     {K_TOGGLE, "Sound", "Mute and unmute the game.", R_SOUND},
 };
 static const Row kControls[] = {
+    {K_ACTION, "Keyboard and mouse", "Change the keys and mouse buttons for every Switch button, and the mouse camera. New keys work at once; the launcher's Controls window shows them too.", R_KEYS},
+    {K_ACTION, "Controller", "Change which controller button is which Switch button, the stick dead zone and the sticks. New buttons work at once; the launcher's Controls window shows them too.", R_PAD},
     {K_INFO, "Open this menu", "Minus + Plus on the controller, or F1 on the keyboard.", R_I_MENU},
     {K_INFO, "FPS counter", "Shows or hides the frame rate.", R_I_FPS},
     {K_INFO, "Performance overlay", "Off, FPS, then the detailed panel.", R_I_PERF},
     {K_INFO, "Mods", "Your installed mods, their order and their cheats.", R_I_MODS},
     {K_INFO, "Fullscreen", "Switches between the window and the whole screen.", R_I_FULL},
-    {K_INFO, "Change buttons", "Every key and controller button can be remapped in the launcher.", R_I_REMAP},
 };
 static const Row kGame[] = {
     {K_ACTION, "Continue", "Back to the game.", R_CONTINUE},
@@ -517,9 +522,42 @@ static const Row kDebug[] = {
     {K_INFO, "CPU mode", "How the game's threads run on your processor (launcher Options > Game).", R_I_CPU},
     {K_INFO, "GPU frame time", "Detailed numbers: the performance overlay (F10).", R_I_GPU},
 };
+// the Controls tab's pages, as in the launcher's Controls window: every action with its keys / buttons
+static Row g_keys_rows[40], g_pad_rows[32];
+static int g_keys_n, g_pad_n;
+static void control_rows(void)
+{
+    if (g_keys_n) return;
+    Row *k = g_keys_rows;
+    int n = 0;
+    k[n++] = {K_TOGGLE, "Mouse camera", "The mouse turns the camera while the game window has the focus (F2 frees the cursor).", R_M_CAM};
+    k[n++] = {K_CHOICE, "Mouse sensitivity", "How fast the mouse turns the camera.", R_M_SENS};
+    k[n++] = {K_TOGGLE, "Invert mouse up / down", "Moving the mouse up looks down.", R_M_INV};
+    for (int i = 0; i < sw_keys_count() && n < 39; i++)
+        k[n++] = {K_BIND, sw_keys_label(i), "A: press the new key or mouse button (it replaces the old ones).  Y: add one more key.  X: clear.  Esc: cancel.", R_KB0 + i};
+    k[n++] = {K_ACTION, "Reset all keys", "Every key back to the default (WASD to move, Enter / Space = A, Backspace = B...).", R_KB_RESET};
+    g_keys_n = n;
+    Row *p = g_pad_rows;
+    n = 0;
+    p[n++] = {K_INFO, "Controller", "The buttons below are for this kind of controller (Xbox controllers and other controllers each have their own layout). The launcher's Controls window picks which controller is used.", R_I_PADKIND};
+    p[n++] = {K_CHOICE, "Profile", "Your saved controller profiles (the same as in the launcher's Controls window). Left / right: choose one.  A: load it - it becomes the layout in use.", R_PROF};
+    p[n++] = {K_ACTION, "Save to this profile", "Saves the buttons and options in use now into the chosen profile (press twice: it replaces what the profile had).", R_PROF_SAVE};
+    p[n++] = {K_ACTION, "Save as a new profile", "Saves the buttons and options in use now as a new profile (Profile 1, Profile 2...). Rename it in the launcher's Controls window if you like.", R_PROF_NEW};
+    p[n++] = {K_ACTION, "Delete this profile", "Deletes the chosen profile (press twice). The buttons in use stay as they are.", R_PROF_DEL};
+    for (int b = 0; b < 18; b++)
+        p[n++] = {K_BIND, sw_pad_action_label(b), "A: press the controller button for it (it leaves any other Switch button it was on).  X: clear.  Esc or 6 seconds: cancel.", R_PB0 + b};
+    p[n++] = {K_CHOICE, "Stick dead zone", "How far a stick must move before the game sees it. Higher if the camera or Pokemon drift on their own.", R_PAD_DZ};
+    p[n++] = {K_TOGGLE, "Swap sticks", "The left stick turns the camera, the right stick moves (Xbox controllers).", R_PAD_SWAP};
+    p[n++] = {K_TOGGLE, "Invert left stick up / down", "Up on the left stick moves down.", R_PAD_ILY};
+    p[n++] = {K_TOGGLE, "Invert right stick up / down", "Up on the right stick looks down.", R_PAD_IRY};
+    p[n++] = {K_ACTION, "Reset to the default layout", "This controller kind's buttons back to the Switch layout by position (Xbox B / PlayStation Circle = Switch A).", R_PAD_RESET};
+    g_pad_n = n;
+}
 static const Row *rows_of(int t, int *n)
 {
     switch (t) {
+    case T_KEYS: control_rows(); *n = g_keys_n; return g_keys_rows;
+    case T_PADS: control_rows(); *n = g_pad_n; return g_pad_rows;
     case T_DEBUG: *n = (int)(sizeof kDebug / sizeof *kDebug); return kDebug;
     case T_GRAPHICS: *n = (int)(sizeof kGraphics / sizeof *kGraphics); return kGraphics;
     case T_WORLD: *n = (int)(sizeof kWorld / sizeof *kWorld); return kWorld;
@@ -528,7 +566,37 @@ static const Row *rows_of(int t, int *n)
     default: *n = (int)(sizeof kGame / sizeof *kGame); return kGame;
     }
 }
-static int g_tab, g_row[T_COUNT], g_quit_armed, g_mods_from_menu, g_last_volume = 100;
+static int g_tab, g_row[T_ALL], g_quit_armed, g_mods_from_menu, g_last_volume = 100;
+// "press the new key / button": the row's action, add (keys: one more), when it began, what was already held then
+static int g_cap = -1, g_cap_add, g_cap_after;      // g_cap_after: input ignored until everything is let go
+static double g_cap_t;
+static bool g_cap_base[256];
+static uint64_t g_cap_pbase;
+static int g_reset_armed;
+// controller profiles (Settings/controller_profiles): the list, the chosen one, and a short message after an action
+static char g_prof[32][64];
+static int g_prof_n, g_prof_sel;
+static char g_prof_msg[96];
+static int g_prof_msg_id;
+static double g_prof_msg_t = -10, g_prof_listed = -10;
+static void prof_refresh(bool now)
+{
+    double t = ImGui::GetTime();
+    if (!now && t - g_prof_listed < 2.0) return;               // files changed by the launcher show up too
+    g_prof_listed = t;
+    char keep[64];
+    snprintf(keep, sizeof keep, "%s", g_prof_sel < g_prof_n ? g_prof[g_prof_sel] : "");
+    g_prof_n = sw_pad_profiles(g_prof, 32);
+    g_prof_sel = 0;
+    for (int i = 0; i < g_prof_n; i++) if (!strcmp(g_prof[i], keep)) g_prof_sel = i;
+}
+static void prof_say(int id, const char *fmt, const char *name)
+{
+    snprintf(g_prof_msg, sizeof g_prof_msg, fmt, name);
+    g_prof_msg_id = id;
+    g_prof_msg_t = ImGui::GetTime();
+}                           // "Reset all keys" / "Reset to the default layout" pressed once
+static const double kSens[] = {0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 7.5, 10.0};
 static float g_tab_x0, g_tab_x1, g_open_t;           // the gold underline (eased), open fade (s)
 
 static const char *info_value(int id)
@@ -552,7 +620,14 @@ static const char *info_value(int id)
     case R_I_PERF: return "F10";
     case R_I_MODS: return "F4";
     case R_I_FULL: return "F11";
-    default: return "Launcher  >  Controls";
+    case R_I_PADKIND: {
+        int l = sw_pad_layout_now();
+        uint64_t bits;
+        snprintf(b, sizeof b, "%s%s", l ? "Other controller (PlayStation, Switch Pro...)" : "Xbox controller",
+                 sw_pad_raw(l, &bits) ? "" : "  -  not connected");
+        return b;
+    }
+    default: return "";
     }
 }
 static void value_text(const Row &r, char *buf, size_t n)
@@ -596,11 +671,43 @@ static void value_text(const Row &r, char *buf, size_t n)
     case R_VOLUME: snprintf(buf, n, "%d%%", sw_audio_volume()); break;
     case R_SOUND: snprintf(buf, n, "%s", sw_audio_volume() > 0 ? "On" : "Off"); break;
     case R_QUIT: snprintf(buf, n, "%s", g_quit_armed ? "Press again to quit" : ""); break;
+    case R_KB_RESET: case R_PAD_RESET: snprintf(buf, n, "%s", g_reset_armed == r.id ? "Press again to reset" : ""); break;
+    case R_PROF: case R_PROF_SAVE: case R_PROF_NEW: case R_PROF_DEL:
+        prof_refresh(false);
+        if (g_prof_msg_id == r.id && ImGui::GetTime() - g_prof_msg_t < 3.0) snprintf(buf, n, "%s", g_prof_msg);
+        else if (g_reset_armed == r.id) snprintf(buf, n, "%s", r.id == R_PROF_DEL ? "Press again to delete" : "Press again to replace it");
+        else if (r.id == R_PROF) snprintf(buf, n, "%s", g_prof_n ? g_prof[g_prof_sel] : "None saved yet");
+        else buf[0] = 0;
+        break;
+    case R_M_CAM: case R_M_INV: case R_M_SENS: {
+        int cam, inv; double sens;
+        sw_mouse_get(&cam, &sens, &inv);
+        if (r.id == R_M_SENS) snprintf(buf, n, "%.2g", sens);
+        else snprintf(buf, n, "%s", (r.id == R_M_CAM ? cam : inv) ? "On" : "Off");
+        break;
+    }
+    case R_PAD_DZ: case R_PAD_SWAP: case R_PAD_ILY: case R_PAD_IRY: {
+        int o[4];
+        sw_pad_options(&o[0], &o[1], &o[2], &o[3]);
+        if (r.id == R_PAD_DZ) snprintf(buf, n, "%d%%", o[0]);
+        else snprintf(buf, n, "%s", o[r.id - R_PAD_DZ] ? "On" : "Off");
+        break;
+    }
     default: buf[0] = 0; break;
     }
 }
 static bool toggled_on(int id)
 {
+    if (id == R_M_CAM || id == R_M_INV) {
+        int cam, inv; double sens;
+        sw_mouse_get(&cam, &sens, &inv);
+        return (id == R_M_CAM ? cam : inv) != 0;
+    }
+    if (id >= R_PAD_SWAP && id <= R_PAD_IRY) {
+        int o[4];
+        sw_pad_options(&o[0], &o[1], &o[2], &o[3]);
+        return o[id - R_PAD_DZ] != 0;
+    }
     switch (id) {
     case R_FULLSCREEN: return sw_menu_fullscreen_state() != 0;
     case R_SOUND: return sw_audio_volume() > 0;
@@ -657,6 +764,35 @@ static void change(const Row &r, int dir)       // left / right
         sw_menu_set_fps_counter((sw_menu_fps_counter() + (dir < 0 ? 3 : 1)) % 4);
         break;
     case R_FULLSCREEN: case R_SOUND: break;   // toggles: A or click (left / right too)
+    case R_M_SENS: case R_M_CAM: case R_M_INV: {
+        int cam, inv; double sens;
+        sw_mouse_get(&cam, &sens, &inv);
+        if (r.id == R_M_CAM) cam = !cam;
+        else if (r.id == R_M_INV) inv = !inv;
+        else {
+            const int ns = (int)(sizeof kSens / sizeof *kSens);
+            int k = 0;
+            for (int i = 0; i < ns; i++) if (kSens[i] <= sens + 1e-6) k = i;
+            sens = kSens[(k + (dir < 0 ? ns - 1 : 1)) % ns];
+        }
+        sw_mouse_set(cam, sens, inv);
+        sw_keys_save();
+        return;
+    }
+    case R_PROF:
+        prof_refresh(false);
+        if (g_prof_n) g_prof_sel = (g_prof_sel + (dir < 0 ? g_prof_n - 1 : 1)) % g_prof_n;
+        g_reset_armed = 0;
+        return;
+    case R_PAD_DZ: case R_PAD_SWAP: case R_PAD_ILY: case R_PAD_IRY: {
+        int o[4];
+        sw_pad_options(&o[0], &o[1], &o[2], &o[3]);
+        if (r.id == R_PAD_DZ) o[0] = ((o[0] / 2 + (dir < 0 ? 25 : 1)) % 26) * 2;   // 0 .. 50 in steps of 2
+        else o[r.id - R_PAD_DZ] = !o[r.id - R_PAD_DZ];
+        sw_pad_set_options(o[0], o[1], o[2], o[3]);
+        sw_pad_save();
+        return;
+    }
     default: return;
     }
     if (r.kind == K_TOGGLE) {
@@ -667,9 +803,79 @@ static void change(const Row &r, int dir)       // left / right
         }
     }
 }
+static void capture_begin(int action, int add)
+{
+    g_cap = action;
+    g_cap_add = add;
+    g_cap_t = ImGui::GetTime();
+    for (int vk = 1; vk < 256; vk++) g_cap_base[vk] = (GetAsyncKeyState(vk) & 0x8000) != 0;   // held now: not it
+    uint64_t bits = 0;
+    sw_pad_raw(sw_pad_layout_now(), &bits);
+    g_cap_pbase = bits;
+    sw_menu_set_capture(1);
+}
+static void capture_end(void) { g_cap = -1; g_cap_after = 1; sw_menu_set_capture(0); }
+static bool key_capturable(int vk)
+{
+    switch (vk) {
+    case VK_SHIFT: case VK_CONTROL: case VK_MENU:            // the left / right ones are reported too
+    case VK_ESCAPE:                                         // cancels
+    case VK_F1: case VK_F2: case VK_F3: case VK_F4: case VK_F10: case VK_F11:   // the game window's own keys
+    case VK_LWIN: case VK_RWIN: case VK_APPS:
+        return false;
+    default: return vk != 0x07 && vk != 0x0A && vk != 0x0B && (vk < 0xE5 || vk > 0xFE) && vk != 0xFF;
+    }
+}
+// each frame while a row waits: the first key / button pressed that was not held when it began
+static void capture_poll(void)
+{
+    if (g_cap < 0) return;
+    bool keys = g_tab == T_KEYS;
+    if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) || ImGui::GetTime() - g_cap_t > 6.0 || (g_tab != T_KEYS && g_tab != T_PADS)) {
+        capture_end();
+        return;
+    }
+    if (keys) {
+        for (int vk = 1; vk < 256; vk++) {
+            bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
+            if (!down) { g_cap_base[vk] = false; continue; }
+            if (g_cap_base[vk] || !key_capturable(vk)) continue;
+            int cur[4] = {0}, k[4] = {0};
+            int n = g_cap_add ? sw_keys_get(g_cap, cur) : 0;
+            for (int i = 0; i < n && i < 3; i++) k[i] = cur[i];
+            if (n >= 4) { k[0] = cur[1]; k[1] = cur[2]; k[2] = cur[3]; n = 3; }   // full: the oldest goes
+            k[n < 4 ? n : 3] = vk;
+            sw_keys_set(g_cap, k);
+            sw_keys_save();
+            capture_end();
+            return;
+        }
+        return;
+    }
+    int layout = sw_pad_layout_now();
+    uint64_t bits = 0;
+    if (!sw_pad_raw(layout, &bits)) return;
+    g_cap_pbase &= bits;                                     // let go: may count when pressed again
+    uint64_t fresh = bits & ~g_cap_pbase & sw_pad_capturable(layout);
+    if (!fresh) return;
+    int input = 0;
+    while (!(fresh & (1ull << input))) input++;
+    sw_pad_assign(layout, g_cap, input);
+    sw_pad_save();
+    capture_end();
+}
 static void activate(const Row &r)
 {
     if (r.id != R_QUIT) g_quit_armed = 0;
+    if (r.id != R_KB_RESET && r.id != R_PAD_RESET && r.id != R_PROF_SAVE && r.id != R_PROF_DEL) g_reset_armed = 0;
+    if (r.id == R_PROF) {                                   // A on the profile: load it
+        prof_refresh(true);
+        if (!g_prof_n) prof_say(R_PROF, "%sNone saved yet", "");
+        else if (sw_pad_profile_load(g_prof[g_prof_sel])) prof_say(R_PROF, "%s - loaded", g_prof[g_prof_sel]);
+        else prof_say(R_PROF, "%s - could not load it", g_prof[g_prof_sel]);
+        return;
+    }
+    if (r.kind == K_BIND) { capture_begin(r.id >= R_PB0 ? r.id - R_PB0 : r.id - R_KB0, 0); return; }
     switch (r.kind) {
     case K_CHOICE: case K_SLIDER: change(r, 1); return;
     case K_TOGGLE: change(r, 1); return;
@@ -684,6 +890,45 @@ static void activate(const Row &r)
         sw_upscale_set(1); sw_sharp_set(5); sw_colors_set(0); sw_present_set(0); sw_dlaa_set(0);
         break;
     case R_SHOT: sw_menu_request(SW_MENU_ACT_SCREENSHOT); sw_menu_overlay_set(0); break;   // the shot: the game only
+    case R_KEYS: g_tab = T_KEYS; break;                                 // the Controls tab's pages
+    case R_PAD: g_tab = T_PADS; prof_refresh(true); break;
+    case R_PROF_NEW: {
+        prof_refresh(true);
+        char name[64];
+        for (int k = 1; k < 1000; k++) {                    // the first free "Profile N"
+            snprintf(name, sizeof name, "Profile %d", k);
+            bool used = false;
+            for (int i = 0; i < g_prof_n; i++) used |= !_stricmp(g_prof[i], name);
+            if (!used) break;
+        }
+        if (sw_pad_profile_save(name)) {
+            prof_refresh(true);
+            for (int i = 0; i < g_prof_n; i++) if (!strcmp(g_prof[i], name)) g_prof_sel = i;
+            prof_say(R_PROF_NEW, "Saved as %s", name);
+        } else prof_say(R_PROF_NEW, "%sCould not save it", "");
+        break;
+    }
+    case R_PROF_SAVE: case R_PROF_DEL:
+        prof_refresh(true);
+        if (!g_prof_n) { prof_say(r.id, "%sNo profile chosen", ""); g_reset_armed = 0; break; }
+        if (g_reset_armed != r.id) { g_reset_armed = r.id; break; }
+        g_reset_armed = 0;
+        if (r.id == R_PROF_SAVE) {
+            if (sw_pad_profile_save(g_prof[g_prof_sel])) prof_say(r.id, "Saved to %s", g_prof[g_prof_sel]);
+            else prof_say(r.id, "%sCould not save it", "");
+        } else {
+            char gone[64];
+            snprintf(gone, sizeof gone, "%s", g_prof[g_prof_sel]);
+            if (sw_pad_profile_delete(gone)) { prof_refresh(true); prof_say(r.id, "%s deleted", gone); }
+            else prof_say(r.id, "%sCould not delete it", "");
+        }
+        break;
+    case R_KB_RESET: case R_PAD_RESET:
+        if (g_reset_armed != r.id) { g_reset_armed = r.id; break; }
+        g_reset_armed = 0;
+        if (r.id == R_KB_RESET) { sw_keys_reset_all(); sw_keys_save(); }
+        else { sw_pad_reset(sw_pad_layout_now()); sw_pad_save(); }
+        break;
     case R_QUIT:
         if (g_quit_armed) sw_menu_request(SW_MENU_ACT_QUIT);
         else g_quit_armed = 1;
@@ -729,14 +974,27 @@ static void layout_menu(float W, float H, float s)
            *big = g_font_serif_big ? g_font_serif_big : body, *small = g_font_small ? g_font_small : body;
     float fb = body->FontSize, fs = serif->FontSize, fbig = big->FontSize, fsm = small->FontSize;
 
-    // --- input (own navigation: the window has no ImGui nav)
+    // --- input (own navigation: the window has no ImGui nav).  None while a Controls page waits for the key / button
+    // to bind, and after it until everything is let go (the bound press must not also choose in this menu)
     int n = 0;
     const Row *rows = rows_of(g_tab, &n);
     int &sel = g_row[g_tab];
     if (sel >= n) sel = n - 1;
-    auto pressed = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, true); };
-    if (pressed(ImGuiKey_GamepadL1) || pressed(ImGuiKey_Q) || pressed(ImGuiKey_PageUp)) { g_tab = (g_tab + T_COUNT - 1) % T_COUNT; g_quit_armed = 0; }
-    if (pressed(ImGuiKey_GamepadR1) || pressed(ImGuiKey_E) || pressed(ImGuiKey_PageDown) || pressed(ImGuiKey_Tab)) { g_tab = (g_tab + 1) % T_COUNT; g_quit_armed = 0; }
+    capture_poll();
+    if (g_cap_after) {
+        bool held = sw_menu_pad_raw() != 0;
+        for (int vk = 1; vk < 256 && !held; vk++) held = vk != VK_ESCAPE && key_capturable(vk) && (GetAsyncKeyState(vk) & 0x8000);
+        if (!held) g_cap_after = 0;
+    }
+    const bool ctl_open = g_cap >= 0 || g_cap_after;
+    const bool sub = g_tab == T_KEYS || g_tab == T_PADS;      // a Controls page: the tabs show Controls
+    auto pressed = [ctl_open](ImGuiKey k) { return !ctl_open && ImGui::IsKeyPressed(k, true); };
+    auto tapped = [ctl_open](ImGuiKey k) { return !ctl_open && ImGui::IsKeyPressed(k, false); };
+    {
+        int shown = sub ? T_CONTROLS : g_tab;
+        if (pressed(ImGuiKey_GamepadL1) || pressed(ImGuiKey_Q) || pressed(ImGuiKey_PageUp)) { g_tab = (shown + T_COUNT - 1) % T_COUNT; g_quit_armed = g_reset_armed = 0; }
+        if (pressed(ImGuiKey_GamepadR1) || pressed(ImGuiKey_E) || pressed(ImGuiKey_PageDown) || pressed(ImGuiKey_Tab)) { g_tab = (shown + 1) % T_COUNT; g_quit_armed = g_reset_armed = 0; }
+    }
     rows = rows_of(g_tab, &n);
     int &cur = g_row[g_tab];
     if (cur >= n) cur = n - 1;
@@ -744,11 +1002,21 @@ static void layout_menu(float W, float H, float s)
     if (pressed(ImGuiKey_GamepadDpadDown) || pressed(ImGuiKey_DownArrow) || pressed(ImGuiKey_S)) { cur = (cur + 1) % n; g_quit_armed = 0; }
     if (pressed(ImGuiKey_GamepadDpadLeft) || pressed(ImGuiKey_LeftArrow) || pressed(ImGuiKey_A)) change(rows[cur], -1);
     if (pressed(ImGuiKey_GamepadDpadRight) || pressed(ImGuiKey_RightArrow) || pressed(ImGuiKey_D)) change(rows[cur], 1);
-    if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
-        ImGui::IsKeyPressed(ImGuiKey_Space, false))
+    if (tapped(ImGuiKey_GamepadFaceDown) || tapped(ImGuiKey_Enter) || tapped(ImGuiKey_Space))
         activate(rows[cur]);
-    if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
-        ImGui::IsKeyPressed(ImGuiKey_Backspace, false)) {
+    if (rows[cur].kind == K_BIND) {                         // X clear, Y add a key (keyboard page)
+        if (tapped(ImGuiKey_GamepadFaceUp) || tapped(ImGuiKey_Delete)) {
+            if (g_tab == T_KEYS) { int none[4] = {0}; sw_keys_set(rows[cur].id - R_KB0, none); sw_keys_save(); }
+            else { sw_pad_clear(sw_pad_layout_now(), rows[cur].id - R_PB0); sw_pad_save(); }
+        }
+        if (g_tab == T_KEYS && (tapped(ImGuiKey_GamepadFaceLeft) || tapped(ImGuiKey_Insert)))
+            capture_begin(rows[cur].id - R_KB0, 1);
+    }
+    if (sub && (tapped(ImGuiKey_GamepadFaceRight) || tapped(ImGuiKey_Escape) || tapped(ImGuiKey_Backspace))) {
+        g_tab = T_CONTROLS;                                 // back to the Controls tab
+        g_reset_armed = 0;
+        rows = rows_of(g_tab, &n);
+    } else if (tapped(ImGuiKey_GamepadFaceRight) || tapped(ImGuiKey_Escape) || tapped(ImGuiKey_Backspace)) {
         sw_menu_overlay_set(0);
         return;
     }
@@ -775,7 +1043,8 @@ static void layout_menu(float W, float H, float s)
 
     // header: title, and where the menu is opened from
     float hx = x0 + 44 * s, hy = y0 + 26 * s;
-    text(dl, big, fbig, ImVec2(hx, hy), RGB3(INK, ease), "Options");
+    text(dl, big, fbig, ImVec2(hx, hy), RGB3(INK, ease),
+         g_tab == T_KEYS ? "Controls  -  Keyboard and mouse" : g_tab == T_PADS ? "Controls  -  Controller" : "Options");
     {
         const char *hint = "Minus + Plus   |   F1";
         ImVec2 ts = text_size(small, fsm, hint);
@@ -794,12 +1063,12 @@ static void layout_menu(float W, float H, float s)
     badge(dl, small, fsm, ImVec2(tx + total + 40 * s, ty + fs / 2), "R", false, ease);
     float want0 = 0, want1 = 0;
     for (int t = 0; t < T_COUNT; t++) {
-        bool on = t == g_tab;
+        bool on = t == (sub ? T_CONTROLS : g_tab);
         ImVec2 p(tx, ty);
         ImGui::SetCursorScreenPos(ImVec2(tx - 6 * s, ty - 4 * s));
         char id[16];
         snprintf(id, sizeof id, "##tab%d", t);
-        if (ImGui::InvisibleButton(id, ImVec2(tw[t] + 12 * s, fs + 10 * s))) { g_tab = t; g_quit_armed = 0; }
+        if (ImGui::InvisibleButton(id, ImVec2(tw[t] + 12 * s, fs + 10 * s)) && !ctl_open) { g_tab = t; g_quit_armed = g_reset_armed = 0; }
         bool hov = ImGui::IsItemHovered();
         text(dl, serif, fs, p, on ? RGB3(INK, ease) : hov ? RGB3(INK, 0.75f * ease) : RGB3(MUTED, ease), kTabs[t]);
         if (on) { want0 = tx; want1 = tx + tw[t]; }
@@ -820,8 +1089,8 @@ static void layout_menu(float W, float H, float s)
     float step = rh + 6 * s, list_y1 = y1 - 58 * s - 14 * s - 2 * fsm - 12 * s;   // room for two help lines
     int visible = (int)((list_y1 - rowy + 6 * s) / step);
     if (visible < 1) visible = 1;
-    static int g_first[T_COUNT];
-    static float g_first_f[T_COUNT];
+    static int g_first[T_ALL];
+    static float g_first_f[T_ALL];
     int &first = g_first[g_tab], &chosen = g_row[g_tab];
     int most = n > visible ? n - visible : 0;
     bool over_list = io.MousePos.x >= x0 && io.MousePos.x <= x1 && io.MousePos.y >= rowy && io.MousePos.y <= list_y1;
@@ -846,7 +1115,7 @@ static void layout_menu(float W, float H, float s)
         ImGui::SetCursorScreenPos(ImVec2(rx0, y));
         char id[16];
         snprintf(id, sizeof id, "##row%d", i);
-        bool clicked = ImGui::InvisibleButton(id, ImVec2(rx1 - rx0, rh));
+        bool clicked = ImGui::InvisibleButton(id, ImVec2(rx1 - rx0, rh)) && !ctl_open;
         if (ImGui::IsItemHovered() && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) {
             if (g_row[g_tab] != i) g_quit_armed = 0;
             g_row[g_tab] = i;
@@ -860,6 +1129,30 @@ static void layout_menu(float W, float H, float s)
         }
         float cy = y + rh / 2;
         ImU32 ink = r.kind == K_INFO ? RGB3(INK, 0.85f * ease) : RGB3(INK, ease);
+        if (r.kind == K_BIND) {                             // the keys / buttons, or "press..." while it waits
+            char v[160];
+            bool waiting = g_cap >= 0 && g_row[g_tab] == i;
+            if (waiting) snprintf(v, sizeof v, "%s", g_tab == T_KEYS ? (g_cap_add ? "Press one more key..." : "Press a key or mouse button...") : "Press a controller button...");
+            else if (g_tab == T_KEYS) {
+                int k[4], c = sw_keys_get(r.id - R_KB0, k);
+                size_t u = 0;
+                v[0] = 0;
+                for (int j = 0; j < c && u < sizeof v; j++) u += (size_t)snprintf(v + u, sizeof v - u, "%s%s", j ? "  /  " : "", sw_key_name(k[j]));
+                if (!c) snprintf(v, sizeof v, "(none)");
+            } else sw_pad_describe(sw_pad_layout_now(), r.id - R_PB0, v, sizeof v);
+            text(dl, body, fb, ImVec2(rx0 + 22 * s, cy - fb / 2), ink, r.label);
+            ImVec2 ts = text_size(body, fb, v);
+            float vx = rx1 - 22 * s - 24 * s - ts.x;
+            if (waiting) {
+                float a = 0.55f + 0.45f * sinf((float)ImGui::GetTime() * 6.0f);
+                dl->AddRectFilled(ImVec2(vx - 12 * s, cy - fb * 0.8f), ImVec2(rx1 - 34 * s, cy + fb * 0.8f), RGB3(GOLD, 0.25f * a * ease), 6 * s);
+            }
+            text(dl, body, fb, ImVec2(vx, cy - fb / 2), waiting ? RGB3(NAVY, ease) : !strcmp(v, "(none)") ? RGB3(MUTED, ease) : RGB3(INK, ease), v);
+            float t = 6 * s, vx1 = rx1 - 22 * s;
+            dl->AddTriangleFilled(ImVec2(vx1, cy), ImVec2(vx1 - t, cy - t), ImVec2(vx1 - t, cy + t), RGB3(GOLD, ease));
+            if (clicked) { g_row[g_tab] = i; activate(r); }
+            continue;
+        }
         text(dl, body, fb, ImVec2(rx0 + 22 * s, cy - fb / 2), ink, r.label);
         char val[64];
         value_text(r, val, sizeof val);
@@ -903,7 +1196,7 @@ static void layout_menu(float W, float H, float s)
         } else {                                            // an action: a chevron, or the quit warning
             if (val[0]) {
                 ImVec2 ts = text_size(body, fb, val);
-                text(dl, body, fb, ImVec2(vx1 - 24 * s - ts.x, cy - fb / 2), C(168, 64, 47, ease), val);
+                text(dl, body, fb, ImVec2(vx1 - 24 * s - ts.x, cy - fb / 2), (strstr(val, "again") || strstr(val, "not ")) ? C(168, 64, 47, ease) : RGB3(NAVY, ease), val);
             }
             float t = 6 * s;
             dl->AddTriangleFilled(ImVec2(vx1, cy), ImVec2(vx1 - t, cy - t), ImVec2(vx1 - t, cy + t), RGB3(GOLD, ease));
@@ -925,19 +1218,27 @@ static void layout_menu(float W, float H, float s)
     {
         int c = g_row[g_tab] < n ? g_row[g_tab] : 0;
         float wrap = (x1 - x0) - 140 * s;                     // long help wraps; a second line moves it up
-        ImVec2 hs = small->CalcTextSizeA(fsm, FLT_MAX, wrap, rows[c].help);
+        const char *help = g_cap >= 0 ? (g_tab == T_KEYS ? "Press the key or mouse button for it now.  Esc: cancel."
+                                                        : "Press the controller button for it now.  Esc or wait 6 seconds: cancel.")
+                                      : rows[c].help;
+        ImVec2 hs = small->CalcTextSizeA(fsm, FLT_MAX, wrap, help);
         float hy2 = y1 - 58 * s - 10 * s - hs.y;
-        dl->AddText(small, fsm, ImVec2(x0 + 70 * s, hy2), RGB3(MUTED, ease), rows[c].help, NULL, wrap);
+        dl->AddText(small, fsm, ImVec2(x0 + 70 * s, hy2), g_cap >= 0 ? RGB3(NAVY, ease) : RGB3(MUTED, ease), help, NULL, wrap);
     }
     // hint bar: navy, the pad buttons like the game shows them
     float by0 = y1 - 58 * s;
     dl->AddRectFilled(ImVec2(x0 + 1.5f * s, by0), ImVec2(x1 - 1.5f * s, y1 - 1.5f * s), RGB3(NAVY, ease), R,
                       ImDrawFlags_RoundCornersBottom);
     {
-        struct H { const char *b; const char *t; bool round; } hs[] = {
-            {"A", "Select", true}, {"B", "Back", true}, {"<  >", "Change", false}, {"L  R", "Tabs", false}};
+        struct H { const char *b; const char *t; bool round; };
+        static const H main_h[] = {{"A", "Select", true}, {"B", "Back", true}, {"<  >", "Change", false}, {"L  R", "Tabs", false}};
+        static const H keys_h[] = {{"A", "Set", true}, {"Y", "Add", true}, {"X", "Clear", true}, {"B", "Back", true}, {"<  >", "Change", false}};
+        static const H pad_h[] = {{"A", "Set", true}, {"X", "Clear", true}, {"B", "Back", true}, {"<  >", "Change", false}};
+        const H *hs = g_tab == T_KEYS ? keys_h : g_tab == T_PADS ? pad_h : main_h;
+        int hn = g_tab == T_KEYS ? 5 : g_tab == T_PADS ? 4 : 4;
         float hx2 = x0 + 48 * s, cy = by0 + 29 * s;
-        for (const H &h : hs) {
+        for (int hi = 0; hi < hn; hi++) {
+            const H &h = hs[hi];
             ImVec2 bs = text_size(small, fsm, h.b);
             float bw = h.round ? fsm * 1.24f : bs.x + fsm * 1.2f;
             badge(dl, small, fsm, ImVec2(hx2 + bw / 2, cy), h.b, h.round, ease);
@@ -962,7 +1263,7 @@ extern "C" int ovl_frame(const MenuTarget *t)
         test_at = -1; sw_menu_overlay_set(1);
         const char *r = getenv("SW_OVL_ROW");
         const char *tb = getenv("SW_OVL_TAB");   /* the tab chosen at open (0 Graphics .. 4 Debug) */
-        if (tb) gm::g_tab = atoi(tb) % gm::T_COUNT;
+        if (tb) gm::g_tab = atoi(tb) % gm::T_ALL;
         if (r) gm::g_row[gm::g_tab] = atoi(r);
     }
     int open = sw_menu_overlay_open();

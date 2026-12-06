@@ -70,7 +70,8 @@ class ControlsWindow:
             nb.select(pad)
         bottom = ttk.Frame(w, style="Card.TFrame", padding=(12, 0, 12, 10))
         bottom.pack(fill="x")
-        ttk.Label(bottom, text="Changes apply the next time the game starts.",
+        ttk.Label(bottom, text="Changes apply the next time the game starts (or change them in the game: "
+                  "Minus + Plus > Controls).",
                   style="Muted.TLabel").pack(side="left")
         ttk.Button(bottom, text="Close", command=self.close).pack(side="right")
         w.protocol("WM_DELETE_WINDOW", self.close)
@@ -710,7 +711,8 @@ class ControlsWindow:
 def game_env(config_dir: Path, out_dir: Path) -> dict[str, str]:
     """Environment for the game: key map, controller map and mouse settings files."""
     env: dict[str, str] = {}
-    env["SW_KEYMAP"] = str(controls.write_keymap(out_dir / "controls.txt", controls.load(config_dir / "controls.json")))
+    env["SW_KEYMAP"] = str(controls.write_keymap(out_dir / "controls.txt", controls.load(config_dir / "controls.json"),
+                                                 controls.load_mouse(config_dir / "mouse.json")))
     env["SW_PADMAP"] = str(controls.write_padmap(out_dir / "controller.txt",
                                                  controls.load_pad(config_dir / "controller.json")))
     env.update(controls.mouse_env(controls.load_mouse(config_dir / "mouse.json")))

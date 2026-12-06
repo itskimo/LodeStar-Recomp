@@ -91,12 +91,17 @@ def save(path: Path, binds: dict) -> None:
     path.write_text(json.dumps(normalize(binds), indent=1), encoding="utf-8")
 
 
-def write_keymap(path: Path, binds: dict) -> Path:
-    """The runtime's SW_KEYMAP file."""
+def write_keymap(path: Path, binds: dict, mouse: dict | None = None) -> Path:
+    """The runtime's SW_KEYMAP file.  With mouse: also the mouse settings (MOUSE_* lines), which the game takes over
+    the SW_MOUSE_* variables - it reloads this file when it changes (the Controls window opened from the game menu)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = ["# written by the launcher (Controls); NAME=Windows virtual-key codes"]
     for name, keys in normalize(binds).items():
         lines.append(f"{name}=" + ",".join(str(k) for k in keys))
+    if mouse is not None:
+        m = normalize_mouse(mouse)
+        lines += [f"MOUSE_CAMERA={int(m['camera'])}", "MOUSE_SENS=%.2f" % m["sens"],
+                  f"MOUSE_INVERT_Y={int(m['invert_y'])}"]
     path.write_text("\n".join(lines) + "\n", encoding="ascii")
     return path
 

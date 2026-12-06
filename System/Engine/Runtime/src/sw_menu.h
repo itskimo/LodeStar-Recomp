@@ -11,6 +11,7 @@
 #ifndef SW_MENU_H
 #define SW_MENU_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -54,6 +55,43 @@ enum { SW_OVL_MODS = 0, SW_OVL_MENU = 1 };
 int  sw_menu_overlay_page(void);
 void sw_menu_overlay_open_page(int page);  /* opens the overlay on that page (or switches page if open) */
 void sw_menu_request(int act);             /* an SW_MENU_ACT_* from the overlay (run by the present path) */
+
+/* The Controls pages of the game menu (ui/sw_overlay.cpp): key / controller bindings changed in the game, saved to
+ * the launcher's Settings files (controls.json, mouse.json, controller.json) and the map files the game reads
+ * (SW_KEYMAP, SW_PADMAP), working at once.  While a page waits for the key or button to bind, the menu cannot close. */
+void sw_menu_set_capture(int on);
+int  sw_menu_capturing(void);
+
+/* keyboard (src/sw_hid.c): actions as in launcher/controls.py ACTIONS, up to 4 Windows virtual-key codes each */
+int  sw_keys_count(void);
+const char *sw_keys_label(int action);
+int  sw_keys_get(int action, int out[4]);            /* how many */
+void sw_keys_set(int action, const int keys[4]);
+void sw_keys_reset_all(void);
+const char *sw_key_name(int vk);
+void sw_mouse_get(int *camera, double *sens, int *invert_y);
+void sw_mouse_set(int camera, double sens, int invert_y);
+void sw_keys_save(void);                             /* map file + Settings/controls.json, mouse.json */
+
+/* controller (src/sw_input.c): the 18 Switch buttons; layout 0 = Xbox / XInput pads, 1 = other (HID) pads */
+int  sw_pad_layout_now(void);                        /* the kind of pad connected now (else the chosen device's) */
+const char *sw_pad_action_label(int b);
+void sw_pad_describe(int layout, int b, char *out, size_t n);
+int  sw_pad_raw(int layout, uint64_t *bits);         /* that kind's pad: 1 + its pressed inputs (bit per input) */
+uint64_t sw_pad_capturable(int layout);              /* inputs that can be bound (not the HID axes used as sticks) */
+void sw_pad_assign(int layout, int b, int input);    /* the input alone on b, taken off every other button */
+void sw_pad_clear(int layout, int b);
+void sw_pad_reset(int layout);
+void sw_pad_options(int *deadzone, int *swap, int *inv_ly, int *inv_ry);
+void sw_pad_set_options(int deadzone, int swap, int inv_ly, int inv_ry);
+void sw_pad_save(void);                              /* map file + Settings/controller.json */
+/* profiles as the launcher keeps them (<Settings>/controller_profiles/<name>.json, UTF-8 names): loading one makes it
+ * the active layout (the device stays as chosen) */
+int  sw_pad_profiles(char names[][64], int most);    /* sorted; how many */
+int  sw_pad_profile_load(const char *name);
+int  sw_pad_profile_save(const char *name);          /* the layout now, under that name (replaces it) */
+int  sw_pad_profile_delete(const char *name);
+void sw_settings_path(const char *name, char *out, size_t n);   /* <Settings>/name (src/sw_input.c) */
 
 /* live sound volume (src/sw_ipc.c, waveOut): 0..100 */
 int  sw_audio_volume(void);

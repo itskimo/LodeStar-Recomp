@@ -134,6 +134,12 @@ static signed char g_gm[18][4] = {
     {10, -1, -1, -1}, {11, -1, -1, -1},
     {GI_POV + 0, -1, -1, -1}, {GI_POV + 1, -1, -1, -1}, {GI_POV + 2, -1, -1, -1}, {GI_POV + 3, -1, -1, -1}};
 static signed char g_gax[4] = {0, 1, 2, 3}; /* HID axis index for LX LY RX RY (-1 none) */
+static signed char g_pm_default[18][4], g_gm_default[18][4], g_gax_default[4];   /* copied at the first load */
+static char g_dev_str[32] = "any";          /* DEVICE as the file says it (written back unchanged) */
+/* the pads' own inputs at the last poll (bit per PI_* / GI_* input), for "press a button" in the game menu */
+static volatile uint64_t g_raw_x, g_raw_g;
+static volatile ULONGLONG g_raw_x_at, g_raw_g_at;
+static volatile int g_raw_vid;
 
 enum { DEV_ANY, DEV_XINPUT, DEV_JOY_ID, DEV_JOY_VIDPID };
 static int g_dev_kind = DEV_ANY, g_dev_slot, g_dev_vid, g_dev_pid, g_dev_nth;
@@ -159,6 +165,7 @@ static void parse_device(const char *v)
 {
     unsigned vid, pid; int nth = 0;
     g_dev_kind = DEV_ANY;
+    snprintf(g_dev_str, sizeof g_dev_str, "%s", *v ? v : "any");
     if (!*v || !strcmp(v, "any")) return;
     if (v[0] >= '0' && v[0] <= '3' && !v[1]) { g_dev_kind = DEV_XINPUT; g_dev_slot = v[0] - '0'; return; }
     if (v[0] == 'x' && v[1] >= '0' && v[1] <= '3') { g_dev_kind = DEV_XINPUT; g_dev_slot = v[1] - '0'; return; }
@@ -169,15 +176,38 @@ static void parse_device(const char *v)
     if (v[0] == 'j' && v[1] >= '0' && v[1] <= '9') { g_dev_kind = DEV_JOY_ID; g_dev_slot = atoi(v + 1) & 15; return; }
 }
 
+/* Read at start and again whenever the file changes (checked twice a second): the game menu's Controls page
+ * (ui/sw_overlay.cpp) rewrites it while the game runs.  Each read starts from the defaults. */
 static void padmap_load(void)
 {
-    static int done;
-    if (done) return;
-    done = 1;
+    static ULONGLONG next_check;
+    static FILETIME seen;
+    static int have_seen;
+    static int defaults_kept;
+    if (!defaults_kept) {
+        memcpy(g_pm_default, g_pm, sizeof g_pm); memcpy(g_gm_default, g_gm, sizeof g_gm);
+        memcpy(g_gax_default, g_gax, sizeof g_gax);
+        defaults_kept = 1;
+    }
+    ULONGLONG t = GetTickCount64();
+    if (t < next_check) return;
+    next_check = t + 500;
     const char *path = getenv("SW_PADMAP");
-    if (!path || !*path) return;
+    if (!path || !*path) { next_check = ~0ull; return; }
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &fa)) {
+        if (!have_seen) { fprintf(stderr, "[input] SW_PADMAP: cannot open %s, default mapping\n", path); have_seen = 1; }
+        return;
+    }
+    if (have_seen && !CompareFileTime(&fa.ftLastWriteTime, &seen)) return;
     FILE *f = fopen(path, "r");
-    if (!f) { fprintf(stderr, "[input] SW_PADMAP: cannot open %s, default mapping\n", path); return; }
+    if (!f) return;                       /* being written: next check */
+    int reload = have_seen;
+    seen = fa.ftLastWriteTime;
+    have_seen = 1;
+    memcpy(g_pm, g_pm_default, sizeof g_pm); memcpy(g_gm, g_gm_default, sizeof g_gm); memcpy(g_gax, g_gax_default, sizeof g_gax);
+    g_dev_kind = DEV_ANY; g_pm_swap = g_pm_inv_ly = g_pm_inv_ry = g_pm_dead = 0;
+    snprintf(g_dev_str, sizeof g_dev_str, "any");
     char line[256];
     while (fgets(line, sizeof line, f)) {
         char *eq = strchr(line, '=');
@@ -206,7 +236,8 @@ static void padmap_load(void)
             if (!strcmp(name, sb_names[b])) { parse_list(val, generic ? g_gm[b] : g_pm[b], generic); break; }
     }
     fclose(f);
-    fprintf(stderr, "[input] controller mapping from %s (device kind %d)\n", path, g_dev_kind);
+    fprintf(stderr, "[input] controller mapping %sfrom %s (device kind %d)\n", reload ? "reloaded " : "", path,
+            g_dev_kind);
 }
 
 /* ---- winmm HID joysticks ------------------------------------------------ */
@@ -404,6 +435,12 @@ static int poll_xinput(SwPadState *out, int any)
     for (int i = 0; i < PI_COUNT; i++) pressed[i] = (w & pi_bits[i]) != 0;
     pressed[PI_LT] = state.Gamepad.bLeftTrigger > 64;
     pressed[PI_RT] = state.Gamepad.bRightTrigger > 64;
+    {
+        uint64_t r = 0;
+        for (int i = 0; i < PI_COUNT; i++) if (pressed[i]) r |= 1ull << i;
+        g_raw_x = r;
+        g_raw_x_at = GetTickCount64();
+    }
     for (int b = 0; b < 18; b++)
         for (int k = 0; k < 4; k++)
             if (g_pm[b][k] >= 0 && pressed[(int)g_pm[b][k]]) { out->buttons |= 1u << b; break; }
@@ -433,6 +470,11 @@ static int poll_joy(SwPadState *out)
     }
     if (ok) {
         out->connected = 1;
+        uint64_t r = 0;
+        for (int i = 0; i < GI_COUNT; i++) if (pressed[i]) r |= 1ull << i;
+        g_raw_g = r;
+        g_raw_vid = g_joy[cur].vid;
+        g_raw_g_at = GetTickCount64();
         for (int b = 0; b < 18; b++)
             for (int k = 0; k < 4; k++)
                 if (g_gm[b][k] >= 0 && pressed[(int)g_gm[b][k]]) { out->buttons |= 1u << b; break; }
@@ -443,6 +485,325 @@ static int poll_joy(SwPadState *out)
     }
     ReleaseSRWLockShared(&g_joy_lock);
     return ok;
+}
+
+/* ---- the game menu's Controller page (sw_menu.h, ui/sw_overlay.cpp) */
+void sw_settings_path(const char *name, char *p, size_t n)
+{
+    const char *mc = getenv("SW_MODS_CONFIG");                  /* <Settings>/mods.json from the launcher */
+    if (mc && *mc) {
+        snprintf(p, n, "%s", mc);
+        char *s1 = strrchr(p, '\\'), *s2 = strrchr(p, '/'), *sl = s1 > s2 ? s1 : s2;
+        if (sl) { snprintf(sl + 1, n - (size_t)(sl + 1 - p), "%s", name); return; }
+    }
+    snprintf(p, n, "../../../Settings/%s", name);              /* cwd = System/build_work/out */
+}
+
+int sw_pad_layout_now(void)
+{
+    if (g_dev_kind == DEV_XINPUT) return 0;
+    if (g_dev_kind != DEV_ANY) return 1;
+    ULONGLONG now = GetTickCount64();
+    int x = now - g_raw_x_at < 1000, j = now - g_raw_g_at < 1000;
+    if (x != j) return j;
+    return g_raw_g_at > g_raw_x_at;
+}
+
+static const char *const pad_labels[18] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "Plus (+)", "Minus (-)", "Home",
+                                           "Capture", "L stick press", "R stick press", "D-pad up", "D-pad down",
+                                           "D-pad left", "D-pad right"};
+const char *sw_pad_action_label(int b) { return b >= 0 && b < 18 ? pad_labels[b] : "?"; }
+
+static const char *const pi_labels[PI_COUNT] = {"Xbox A", "Xbox B", "Xbox X", "Xbox Y", "LB", "RB", "LT", "RT",
+                                                "Start / Menu", "Back / View", "Left stick press", "Right stick press",
+                                                "D-pad up", "D-pad down", "D-pad left", "D-pad right"};
+static void gi_name(int g, char *o, size_t n)   /* the file's name: B3, POV_UP, X+ */
+{
+    if (g < GI_POV) snprintf(o, n, "B%d", g + 1);
+    else if (g < GI_AXIS) snprintf(o, n, "%s", pov_names[g - GI_POV]);
+    else snprintf(o, n, "%c%c", ax_names[(g - GI_AXIS) / 2], (g - GI_AXIS) & 1 ? '-' : '+');
+}
+static void gi_label(int g, char *o, size_t n)  /* launcher/controls.py gen_input_label */
+{
+    static const char *const sony[14] = {"Square", "Cross", "Circle", "Triangle", "L1", "R1", "L2", "R2", "Share",
+                                         "Options", "L3", "R3", "PS", "Touchpad"};
+    static const char *const pov[4] = {"up", "down", "left", "right"};
+    if (g < GI_POV) {
+        if (g_raw_vid == 0x054C && g < 14) snprintf(o, n, "%s", sony[g]);
+        else snprintf(o, n, "Button %d", g + 1);
+    } else if (g < GI_AXIS) snprintf(o, n, "D-pad %s", pov[g - GI_POV]);
+    else snprintf(o, n, "Axis %c%c", ax_names[(g - GI_AXIS) / 2], (g - GI_AXIS) & 1 ? '-' : '+');
+}
+void sw_pad_describe(int layout, int b, char *out, size_t n)
+{
+    size_t u = 0;
+    out[0] = 0;
+    if (b < 0 || b >= 18) return;
+    for (int k = 0; k < 4; k++) {
+        int v = layout ? g_gm[b][k] : g_pm[b][k];
+        if (v < 0) continue;
+        char l[32];
+        if (layout) gi_label(v, l, sizeof l);
+        else snprintf(l, sizeof l, "%s", pi_labels[v]);
+        int w = snprintf(out + u, n - u, "%s%s", u ? " / " : "", l);
+        if (w < 0 || (size_t)w >= n - u) break;
+        u += (size_t)w;
+    }
+    if (!u) snprintf(out, n, "(none)");
+}
+int sw_pad_raw(int layout, uint64_t *bits)
+{
+    ULONGLONG now = GetTickCount64();
+    *bits = layout ? (uint64_t)g_raw_g : (uint64_t)g_raw_x;
+    return now - (layout ? g_raw_g_at : g_raw_x_at) < 500;
+}
+uint64_t sw_pad_capturable(int layout)
+{
+    if (!layout) return (1ull << PI_COUNT) - 1;
+    uint64_t m = (1ull << GI_COUNT) - 1;
+    for (int i = 0; i < 4; i++)               /* the stick axes move when the stick does: not buttons */
+        if (g_gax[i] >= 0) m &= ~(3ull << (GI_AXIS + g_gax[i] * 2));
+    return m;
+}
+void sw_pad_assign(int layout, int b, int input)
+{
+    signed char (*m)[4] = layout ? g_gm : g_pm;
+    if (b < 0 || b >= 18 || input < 0 || input >= (layout ? GI_COUNT : PI_COUNT)) return;
+    for (int o = 0; o < 18; o++) {            /* one press = one button (controls.py assign_input) */
+        signed char row[4];
+        int n = 0;
+        memset(row, -1, 4);
+        for (int k = 0; k < 4; k++) if (m[o][k] >= 0 && m[o][k] != input) row[n++] = m[o][k];
+        memcpy(m[o], row, 4);
+    }
+    memset(m[b], -1, 4);
+    m[b][0] = (signed char)input;
+}
+void sw_pad_clear(int layout, int b) { if (b >= 0 && b < 18) memset((layout ? g_gm : g_pm)[b], -1, 4); }
+void sw_pad_reset(int layout)
+{
+    if (layout) { memcpy(g_gm, g_gm_default, sizeof g_gm); memcpy(g_gax, g_gax_default, sizeof g_gax); }
+    else memcpy(g_pm, g_pm_default, sizeof g_pm);
+}
+void sw_pad_options(int *dz, int *swap, int *ily, int *iry)
+{
+    *dz = g_pm_dead; *swap = g_pm_swap; *ily = g_pm_inv_ly; *iry = g_pm_inv_ry;
+}
+void sw_pad_set_options(int dz, int swap, int ily, int iry)
+{
+    g_pm_dead = dz < 0 ? 0 : dz > 50 ? 50 : dz;
+    g_pm_swap = swap != 0; g_pm_inv_ly = ily != 0; g_pm_inv_ry = iry != 0;
+}
+
+static int pad_write_atomic(const char *path, const char *text)
+{
+    char tmp[1100];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return 0;
+    size_t n = strlen(text);
+    int ok = fwrite(text, 1, n, f) == n;
+    ok &= fclose(f) == 0;
+    if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) { DeleteFileA(tmp); return 0; }
+    return 1;
+}
+static char g_pad_txt[8192], g_pad_js[16384];
+static void pad_texts(void)   /* the map file and the JSON (controller.json, a profile) of the layout now */
+{
+    char *txt = g_pad_txt, *js = g_pad_js;
+    size_t t = 0, j = 0;
+#define TX(...) (t += (size_t)snprintf(txt + t, sizeof g_pad_txt - t, __VA_ARGS__))
+#define JS(...) (j += (size_t)snprintf(js + j, sizeof g_pad_js - j, __VA_ARGS__))
+    TX("# written by the launcher (Controls > Controller)\nDEVICE=%s\nSWAP_STICKS=%d\nINVERT_LY=%d\nINVERT_RY=%d\n"
+       "DEADZONE=%d\n", g_dev_str, g_pm_swap, g_pm_inv_ly, g_pm_inv_ry, g_pm_dead);
+    JS("{");
+    for (int layout = 0; layout < 2; layout++) {
+        signed char (*m)[4] = layout ? g_gm : g_pm;
+        JS("%s\n \"%s\": {", layout ? "," : "", layout ? "gmap" : "map");
+        for (int b = 0; b < 18; b++) {
+            TX("%s%s=", layout ? "G" : "", sb_names[b]);
+            JS("%s\n  \"%s\": [", b ? "," : "", sb_names[b]);
+            int n = 0;
+            for (int k = 0; k < 4; k++) {
+                if (m[b][k] < 0) continue;
+                char nm[16];
+                if (layout) gi_name(m[b][k], nm, sizeof nm);
+                else snprintf(nm, sizeof nm, "%s", pi_names[(int)m[b][k]]);
+                TX("%s%s", n ? "," : "", nm);
+                JS("%s\n   \"%s\"", n ? "," : "", nm);
+                n++;
+            }
+            TX("\n");
+            JS(n ? "\n  ]" : "]");
+        }
+        JS("\n }");
+    }
+    static const char *const st[4] = {"lx", "ly", "rx", "ry"};
+    JS(",\n \"gaxes\": {");
+    for (int i = 0; i < 4; i++) {
+        char a[2] = {g_gax[i] >= 0 ? ax_names[(int)g_gax[i]] : '-', 0};
+        TX("G_%c%c=%s\n", st[i][0] - 32, st[i][1] - 32, a);
+        JS("%s\n  \"%s\": \"%s\"", i ? "," : "", st[i], a);
+    }
+    JS("\n },\n \"device\": \"%s\",\n \"swap_sticks\": %s,\n \"invert_ly\": %s,\n \"invert_ry\": %s,\n \"deadzone\": %d\n}",
+       g_dev_str, g_pm_swap ? "true" : "false", g_pm_inv_ly ? "true" : "false", g_pm_inv_ry ? "true" : "false",
+       g_pm_dead);
+#undef TX
+#undef JS
+}
+void sw_pad_save(void)
+{
+    pad_texts();
+    const char *pm = getenv("SW_PADMAP");
+    if (pm && *pm && !pad_write_atomic(pm, g_pad_txt)) fprintf(stderr, "[input] cannot write %s\n", pm);
+    char p[1024];
+    sw_settings_path("controller.json", p, sizeof p);
+    if (!pad_write_atomic(p, g_pad_js)) fprintf(stderr, "[input] cannot write %s\n", p);
+    fprintf(stderr, "[input] controller mapping saved (game menu)\n");
+}
+
+/* ---- controller profiles, as the launcher's Controls window keeps them: <Settings>/controller_profiles/<name>.json,
+ * the same format as controller.json.  Loading one takes its layout and options; the device stays as chosen. */
+static int prof_path(const char *name, wchar_t *out, size_t n)
+{
+    char dir[1024];
+    wchar_t wd[1024], wn[128];
+    sw_settings_path("controller_profiles", dir, sizeof dir);
+    if (!MultiByteToWideChar(CP_UTF8, 0, dir, -1, wd, 1024)) return 0;
+    if (name && !MultiByteToWideChar(CP_UTF8, 0, name, -1, wn, 128)) return 0;
+    if (name) swprintf(out, n, L"%ls\\%ls.json", wd, wn);
+    else swprintf(out, n, L"%ls", wd);
+    return 1;
+}
+static int prof_cmp(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
+int sw_pad_profiles(char names[][64], int most)
+{
+    wchar_t dir[1100], pat[1200];
+    if (!prof_path(NULL, dir, 1100)) return 0;
+    swprintf(pat, 1200, L"%ls\\*.json", dir);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int n = 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        size_t len = wcslen(fd.cFileName);
+        if (len < 6 || _wcsicmp(fd.cFileName + len - 5, L".json")) continue;
+        fd.cFileName[len - 5] = 0;
+        if (WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, names[n], 64, NULL, NULL)) n++;
+    } while (n < most && FindNextFileW(h, &fd));
+    FindClose(h);
+    qsort(names, (size_t)n, 64, prof_cmp);
+    return n;
+}
+
+/* a small reader for that one JSON shape: "map" / "gmap" {NAME: [inputs]}, "gaxes" {lx: "X"}, options */
+static const char *js_ws(const char *p) { while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t' || *p == ',' || *p == ':') p++; return p; }
+static const char *js_str(const char *p, char *out, size_t n)   /* p at '"': the string (no escapes needed here) */
+{
+    size_t k = 0;
+    p++;
+    while (*p && *p != '"') {
+        if (*p == '\\' && p[1]) p++;
+        if (k + 1 < n) out[k++] = *p;
+        p++;
+    }
+    out[k] = 0;
+    return *p ? p + 1 : p;
+}
+int sw_pad_profile_load(const char *name)
+{
+    wchar_t path[1300];
+    if (!prof_path(name, path, 1300)) return 0;
+    FILE *f = _wfopen(path, L"rb");
+    if (!f) return 0;
+    static char buf[32768];
+    size_t len = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[len] = 0;
+    signed char pm[18][4], gm[18][4], gax[4];
+    memcpy(pm, g_pm_default, sizeof pm); memcpy(gm, g_gm_default, sizeof gm); memcpy(gax, g_gax_default, sizeof gax);
+    int dz = 8, swap = 0, ily = 0, iry = 0;
+    char sect[16] = "", key[32] = "", val[32];
+    int depth = 0;
+    const char *p = buf;
+    while (*(p = js_ws(p))) {
+        if (*p == '{') { depth++; p++; continue; }
+        if (*p == '}') { if (--depth == 1) sect[0] = 0; p++; continue; }
+        if (*p != '"') {                                       /* a number / true / false */
+            if (depth == 1) {
+                int v = !strncmp(p, "true", 4) ? 1 : !strncmp(p, "false", 5) ? 0 : atoi(p);
+                if (!strcmp(key, "deadzone")) dz = v < 0 ? 0 : v > 50 ? 50 : v;
+                else if (!strcmp(key, "swap_sticks")) swap = v != 0;
+                else if (!strcmp(key, "invert_ly")) ily = v != 0;
+                else if (!strcmp(key, "invert_ry")) iry = v != 0;
+            }
+            while (*p && *p != ',' && *p != '}' && *p != '\n') p++;
+            continue;
+        }
+        p = js_str(p, key, sizeof key);
+        p = js_ws(p);
+        if (*p == '{') { if (depth == 1) snprintf(sect, sizeof sect, "%s", key); continue; }
+        if (*p == '"') {                                       /* "gaxes": {"lx": "X"}, "device": "...": skipped */
+            p = js_str(p, val, sizeof val);
+            static const char *const st[4] = {"lx", "ly", "rx", "ry"};
+            if (!strcmp(sect, "gaxes"))
+                for (int i = 0; i < 4; i++) {
+                    if (strcmp(key, st[i])) continue;
+                    gax[i] = -1;
+                    for (int a = 0; a < 6; a++) if (val[0] == ax_names[a] && !val[1]) gax[i] = (signed char)a;
+                }
+            continue;
+        }
+        if (*p == '[') {                                       /* a Switch button's inputs */
+            int b = -1, generic = !strcmp(sect, "gmap");
+            if (generic || !strcmp(sect, "map"))
+                for (int i = 0; i < 18; i++) if (!strcmp(key, sb_names[i])) b = i;
+            signed char row[4];
+            int n = 0;
+            memset(row, -1, 4);
+            p++;
+            while (*(p = js_ws(p)) && *p != ']') {
+                if (*p != '"') { p++; continue; }
+                p = js_str(p, val, sizeof val);
+                int v = -1;
+                if (generic) v = gi_parse(val);
+                else for (int i = 0; i < PI_COUNT; i++) if (!strcmp(val, pi_names[i])) v = i;
+                int dup = 0;
+                for (int k = 0; k < n; k++) dup |= row[k] == v;
+                if (v >= 0 && !dup && n < 4) row[n++] = (signed char)v;
+            }
+            if (*p) p++;
+            if (b >= 0) memcpy(generic ? gm[b] : pm[b], row, 4);
+        }
+    }
+    memcpy(g_pm, pm, sizeof pm); memcpy(g_gm, gm, sizeof gm); memcpy(g_gax, gax, sizeof gax);
+    g_pm_dead = dz; g_pm_swap = swap; g_pm_inv_ly = ily; g_pm_inv_ry = iry;
+    sw_pad_save();                                             /* the active layout now (controller.json) */
+    fprintf(stderr, "[input] controller profile '%s' loaded (game menu)\n", name);
+    return 1;
+}
+int sw_pad_profile_save(const char *name)
+{
+    wchar_t path[1300], dir[1100];
+    if (!prof_path(name, path, 1300) || !prof_path(NULL, dir, 1100)) return 0;
+    CreateDirectoryW(dir, NULL);
+    pad_texts();
+    wchar_t tmp[1310];
+    swprintf(tmp, 1310, L"%ls.tmp", path);
+    FILE *f = _wfopen(tmp, L"wb");
+    if (!f) return 0;
+    size_t n = strlen(g_pad_js);
+    int ok = fwrite(g_pad_js, 1, n, f) == n;
+    ok &= fclose(f) == 0;
+    if (!ok || !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING)) { DeleteFileW(tmp); return 0; }
+    fprintf(stderr, "[input] controller profile '%s' saved (game menu)\n", name);
+    return 1;
+}
+int sw_pad_profile_delete(const char *name)
+{
+    wchar_t path[1300];
+    return prof_path(name, path, 1300) && DeleteFileW(path);
 }
 #endif
 

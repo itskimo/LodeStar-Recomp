@@ -32,6 +32,19 @@ def test_roundtrip_and_keymap(tmp_path):
     assert again["A"] == [90]
     km = controls.write_keymap(tmp_path / "k.txt", again).read_text()
     assert "\nA=90\n" in km and "LS_UP=87" in km
+    assert "MOUSE" not in km
+
+
+def test_keymap_mouse_lines_and_game_menu_json(tmp_path):
+    # the game reloads the key map file live; its MOUSE_* lines carry the mouse settings (sw_hid.c keymap_load)
+    km = controls.write_keymap(tmp_path / "k.txt", controls.normalize({}), {"camera": False, "sens": 2.5}).read_text()
+    assert "MOUSE_CAMERA=0\n" in km and "MOUSE_SENS=2.50\n" in km and "MOUSE_INVERT_Y=0\n" in km
+    # the game menu writes controls.json / mouse.json the way sw_hid.c sw_keys_save does: the launcher reads them
+    (tmp_path / "controls.json").write_text('{\n "A": [\n  90\n ],\n "B": []\n}', encoding="utf-8")
+    (tmp_path / "mouse.json").write_text('{\n "camera": false,\n "sens": 2.50,\n "invert_y": true\n}', encoding="utf-8")
+    b = controls.load(tmp_path / "controls.json")
+    assert b["A"] == [90] and b["B"] == [] and b["X"] == controls.DEFAULTS["X"]
+    assert controls.load_mouse(tmp_path / "mouse.json") == {"camera": False, "sens": 2.5, "invert_y": True}
 
 
 def test_names_and_conflicts():

@@ -180,7 +180,7 @@ uint64_t sw_menu_filter(uint64_t b, int *neutral_sticks)
     int combo = (b & (B_PLUS | B_MINUS)) == (B_PLUS | B_MINUS);
     InterlockedExchange64(&g_raw, (LONG64)b);
     if (g_ovl) {                         /* overlay open: it reads g_raw; Minus+Plus closes it */
-        if (combo && !s_combo) sw_menu_overlay_set(0);
+        if (combo && !s_combo && !sw_menu_capturing()) sw_menu_overlay_set(0);   /* not while buttons are captured */
         s_combo = combo;
         s_last = b;
         *neutral_sticks = 1;
@@ -213,7 +213,7 @@ int sw_menu_is_open(void) { return (int)g_open; }
 
 void sw_menu_toggle(void)                /* F1 / the test hook: the game menu on / off */
 {
-    if (g_ovl) { sw_menu_overlay_set(0); return; }
+    if (g_ovl) { if (!sw_menu_capturing()) sw_menu_overlay_set(0); return; }
     sw_menu_overlay_open_page(SW_OVL_MENU);
 }
 
@@ -250,6 +250,11 @@ void sw_menu_overlay_set(int open)
                 open ? "opened" : "closed");
     }
 }
+
+/* the Controls pages are waiting for a key / button to bind: Minus+Plus and F1 must not close the menu */
+static volatile LONG g_capture;
+void sw_menu_set_capture(int on) { InterlockedExchange(&g_capture, on ? 1 : 0); }
+int sw_menu_capturing(void) { return (int)g_capture; }
 
 void sw_menu_set_fps_counter(int mode)
 {
