@@ -841,8 +841,12 @@ static void bool_true(SwCpu *c)
     c->x[0] = 0;
 }
 
+int  sw_motion_state(void *out);   /* sw_motion.c: a PlayStation controller's motion */
+void sw_motion_start(void);
 static void six_rest(MotionState *s, int n)
 {
+    sw_motion_start();
+    if (n > 0 && sw_motion_state(&s[0])) { for (int i = 1; i < n; i++) s[i] = s[0]; return; }
     for (int i = 0; i < n; i++) {
         memset(&s[i], 0, sizeof s[i]);
         s[i].sampling = g_sample;

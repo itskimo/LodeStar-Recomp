@@ -949,10 +949,11 @@ static void rumble_out(void)
 {
     if (!g_xinput_set_state) return;
     int slot = g_use[0] == 'x' ? g_use[1] - '0' : -1;
+    int ps = g_use[0] == 'j' && !strncmp(g_use + 2, "054C", 4);
     int st = sw_rumble_strength();
     double lo = 0, hi = 0;
     LONG pk_lo = InterlockedExchange(&g_rum_peak[0], 0), pk_hi = InterlockedExchange(&g_rum_peak[1], 0);
-    if (slot >= 0 && st > 0 && GetTickCount64() - g_rum_at < 500 && !sw_menu_is_open() && !sw_menu_overlay_open()) {
+    if ((slot >= 0 || ps) && st > 0 && GetTickCount64() - g_rum_at < 500 && !sw_menu_is_open() && !sw_menu_overlay_open()) {
         for (int m = 0; m < 2; m++) {
             if (g_rum_amp[m][0] / 1000.0 > lo) lo = g_rum_amp[m][0] / 1000.0;
             if (g_rum_amp[m][1] / 1000.0 > hi) hi = g_rum_amp[m][1] / 1000.0;
@@ -967,6 +968,11 @@ static void rumble_out(void)
         g_rum_sent[0] = g_rum_sent[1] = 0;
     }
     g_rum_slot = slot;
+    if (slot < 0 && g_use[0] == 'j' && !strncmp(g_use + 2, "054C", 4)) {   /* PlayStation: sw_motion.c */
+        extern void sw_motion_rumble(unsigned left, unsigned right);
+        sw_motion_rumble(l, r);
+        return;
+    }
     if (slot < 0 || (l == g_rum_sent[0] && r == g_rum_sent[1])) return;
     SwXinputVibration v = {l, r};
     if (g_xinput_set_state((DWORD)slot, &v) == 0) { g_rum_sent[0] = l; g_rum_sent[1] = r; }
