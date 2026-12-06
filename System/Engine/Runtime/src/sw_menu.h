@@ -53,6 +53,10 @@ uint64_t sw_menu_pad_age_ms(void);         /* since the last poll */
 /* A short message at the top of the screen for 3 s (the controller in use changed); the overlay draws it, menu
  * open or not.  sw_menu_toast_get: its text and how long it has shown (ms), 0 when there is none. */
 void sw_menu_toast(const char *msg);
+/* Rumble (src/sw_input.c): the game's vibration for motor 0 / 1 (left / right), and its strength 0 - 100 %. */
+void sw_input_rumble(int motor, float amp_low, float amp_high);
+int  sw_rumble_strength(void);
+void sw_rumble_set_strength(int pct);
 int  sw_menu_toast_get(char *out, int n, int *age_ms);
 
 /* The overlay's pages: the game menu (Minus+Plus / F1: Graphics, Audio, Controls, Game tabs) and the mods menu

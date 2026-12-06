@@ -519,7 +519,7 @@ static void dd_settings_path(char *p, size_t n)
 }
 /* The in-game settings file holds every in-game choice ({"draw_distance": N, "frame_gen": N, "changed_at": t}): a
  * write keeps the other keys.  -1 when the key is not there. */
-static const char *const kIngameKeys[] = {"draw_distance", "frame_gen", "detail_distance", "shadow_quality", "npc_distance", "perf_overlay", "anisotropy", "present_mode", "render_scale", "upscaler", "sharpness", "colors", "dlaa"};
+static const char *const kIngameKeys[] = {"draw_distance", "frame_gen", "detail_distance", "shadow_quality", "npc_distance", "perf_overlay", "anisotropy", "present_mode", "render_scale", "upscaler", "sharpness", "colors", "dlaa", "rumble"};
 #define N_INGAME_KEYS (int)(sizeof kIngameKeys / sizeof *kIngameKeys)
 static void ingame_read(int out[N_INGAME_KEYS])
 {

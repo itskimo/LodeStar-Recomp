@@ -635,6 +635,31 @@ static void poll(NpadState *s)
             if (t >= start && t <= stop && (t - start) - period * (double)(long long)((t - start) / period) < hold) b |= NB_A;
         }
     }
+    {   /* SW_AUTO_BTN=<button>:start,period,stop,hold (A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT): press that
+         * button for hold seconds once per period - scripted tests of other buttons than A */
+        static int init, bit; static u64 btn; static double a[4] = {-1, 2, 1e30, 0.15};
+        static LARGE_INTEGER f0, fq;
+        if (!init) {
+            init = 1;
+            QueryPerformanceFrequency(&fq); QueryPerformanceCounter(&f0);
+            const char *e = getenv("SW_AUTO_BTN");
+            static const struct { const char *n; u64 b; } names[] = {{"A", NB_A}, {"B", NB_B}, {"X", NB_X}, {"Y", NB_Y},
+                {"L", NB_L}, {"R", NB_R}, {"ZL", NB_ZL}, {"ZR", NB_ZR}, {"PLUS", NB_PLUS}, {"MINUS", NB_MINUS},
+                {"UP", NB_UP}, {"DOWN", NB_DOWN}, {"LEFT", NB_LEFT}, {"RIGHT", NB_RIGHT}};
+            const char *colon = e ? strchr(e, ':') : NULL;
+            if (colon) {
+                for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+                    if ((size_t)(colon - e) == strlen(names[i].n) && !strncmp(e, names[i].n, (size_t)(colon - e))) bit = (int)i + 1;
+                sscanf(colon + 1, "%lf,%lf,%lf,%lf", &a[0], &a[1], &a[2], &a[3]);
+            }
+            btn = bit ? names[bit - 1].b : 0;
+        }
+        if (btn && a[0] >= 0 && a[1] > 0) {
+            LARGE_INTEGER now; QueryPerformanceCounter(&now);
+            double t = (double)(now.QuadPart - f0.QuadPart) / (double)fq.QuadPart;
+            if (t >= a[0] && t <= a[2] && (t - a[0]) - a[1] * (double)(long long)((t - a[0]) / a[1]) < a[3]) b |= btn;
+        }
+    }
     {   /* SW_AUTO_RS=start,stop[,x,y] / SW_AUTO_LS=...: hold a stick (-1..1, default right) between the times -
          * scripted camera turns / walking for test runs */
         static int init; static double rs[4] = {-1, -1, 1, 0}, ls[4] = {-1, -1, 0, 1};
@@ -751,12 +776,45 @@ static const struct { const char *name; void (*fn)(SwCpu *); } g_hid[] = {
 /* ---- sdk-internal nn::hid::detail functions, replaced by address ----
  * With a controller reported connected the game sets up rumble and motion
  * for it; the sdk's detail layer talks to hid service objects our stubbed
- * service never created (null calls).  These answer instead: vibration is
- * accepted and dropped, the six-axis sensor reads a controller lying still. */
+ * service never created (null calls).  These answer instead: vibration goes
+ * to the controller (sw_input_rumble), the six-axis sensor reads a controller lying still. */
 typedef struct { int64_t delta_ns, sampling; float acc[3], gyro[3], angle[3], dir[9]; u32 attributes, reserved; } MotionState;
 typedef struct { float amp_low, freq_low, amp_high, freq_high; } VibrationValue;
 
 static void ok0(SwCpu *c) { c->x[0] = 0; }
+static void vib_trace(u32 h, const VibrationValue *v)   /* SW_RUMBLE_TRACE=1: the game's rumble, when it changes */
+{
+    static int on = -1; static float last[2][2];
+    if (on < 0) { const char *e = getenv("SW_RUMBLE_TRACE"); on = e && *e == '1'; }
+    int m = (int)((h >> 16) & 1);
+    if (!on || (last[m][0] == v->amp_low && last[m][1] == v->amp_high)) return;
+    last[m][0] = v->amp_low, last[m][1] = v->amp_high;
+    fprintf(stderr, "[rumble] handle %08x: low %.2f @ %.0f Hz, high %.2f @ %.0f Hz\n", h, v->amp_low, v->freq_low,
+            v->amp_high, v->freq_high);
+}
+
+/* Result SendVibrationValue(const VibrationDeviceHandle &, const VibrationValue &) */
+static void vib_send(SwCpu *c)
+{
+    const VibrationValue *v = (const VibrationValue *)sw_mem_ptr(c, c->x[1], sizeof *v, 0);
+    u32 h = read_id(c, c->x[0]);
+    if (v) { vib_trace(h, v); sw_input_rumble((int)((h >> 16) & 1), v->amp_low, v->amp_high); }
+    c->x[0] = 0;
+}
+/* Result SendVibrationValues(const VibrationDeviceHandle *, const VibrationValue *, int count) */
+static void vib_send_n(SwCpu *c)
+{
+    int n = (int)c->x[2];
+    if (n > 0 && n <= 16) {
+        const VibrationValue *v = (const VibrationValue *)sw_mem_ptr(c, c->x[1], (u64)n * sizeof *v, 0);
+        for (int i = 0; v && i < n; i++) {
+            u32 h = read_id(c, c->x[0] + (u64)i * 4);
+            vib_trace(h, &v[i]);
+            sw_input_rumble((int)((h >> 16) & 1), v[i].amp_low, v[i].amp_high);
+        }
+    }
+    c->x[0] = 0;
+}
 
 /* Result GetActualVibrationValue(VibrationValue *out, const VibrationDeviceHandle &) */
 static void vib_actual(SwCpu *c)
@@ -817,8 +875,8 @@ void sw_hle_show_keyboard(SwCpu *c);   /* sw_swkbd.c */
 static const struct { const char *name; void (*fn)(SwCpu *); } g_hid_detail[] = {
     {"_ZN2nn5swkbd12ShowKeyboardEPNS0_6StringERKNS0_15ShowKeyboardArgE", sw_hle_show_keyboard},
     {"_ZN2nn3hid6detail25InitializeVibrationDeviceERKNS0_21VibrationDeviceHandleE", ok0},
-    {"_ZN2nn3hid6detail18SendVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14VibrationValueE", ok0},
-    {"_ZN2nn3hid6detail19SendVibrationValuesEPKNS0_21VibrationDeviceHandleEPKNS0_14VibrationValueEi", ok0},
+    {"_ZN2nn3hid6detail18SendVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14VibrationValueE", vib_send},
+    {"_ZN2nn3hid6detail19SendVibrationValuesEPKNS0_21VibrationDeviceHandleEPKNS0_14VibrationValueEi", vib_send_n},
     {"_ZN2nn3hid6detail23GetActualVibrationValueEPNS0_14VibrationValueERKNS0_21VibrationDeviceHandleE", vib_actual},
     {"_ZN2nn3hid6detail22GetVibrationDeviceInfoEPNS0_19VibrationDeviceInfoERKNS0_21VibrationDeviceHandleE", vib_info},
     {"_ZN2nn3hid6detail24IsVibrationDeviceMountedEPbRKNS0_21VibrationDeviceHandleE", bool_true},

@@ -43,6 +43,11 @@ typedef struct SwXinputState {
 typedef DWORD(WINAPI *SwXInputGetStateFn)(DWORD, SwXinputState *);
 
 static SwXInputGetStateFn g_xinput_get_state;
+typedef struct { WORD left, right; } SwXinputVibration;
+typedef DWORD(WINAPI *SwXInputSetStateFn)(DWORD, SwXinputVibration *);
+static SwXInputSetStateFn g_xinput_set_state;
+int sw_ingame_get(const char *key);          /* sw_romfs.c: ingame_settings.json */
+void sw_ingame_set(const char *key, int value);
 static int g_xinput_tried;
 
 /* SW_PAD_SIM=x0:0-10,x1:5-60 (tests): fake Xbox pads, slot:seconds present (from the first poll), no input */
@@ -56,6 +61,19 @@ static DWORD WINAPI sim_get_state(DWORD slot, SwXinputState *st)
     for (int i = 0; i < g_sim_n; i++)
         if (g_sim[i].slot == (int)slot && t >= g_sim[i].from && t < g_sim[i].to) return 0;
     return 1167;   /* ERROR_DEVICE_NOT_CONNECTED */
+}
+static DWORD WINAPI sim_set_state(DWORD slot, SwXinputVibration *v)
+{
+    static WORD last[2];
+    if (v->left != last[0] || v->right != last[1])
+        fprintf(stderr, "[input] rumble x%lu: %u %u\n", (unsigned long)slot, v->left, v->right);
+    last[0] = v->left, last[1] = v->right;
+    return 0;
+}
+static void rumble_off(void)
+{
+    SwXinputVibration z = {0, 0};
+    for (DWORD i = 0; i < 4; i++) g_xinput_set_state(i, &z);
 }
 static void load_xinput(void)
 {
@@ -75,6 +93,7 @@ static void load_xinput(void)
         }
         g_sim_t0 = GetTickCount64();
         g_xinput_get_state = sim_get_state;
+        g_xinput_set_state = sim_set_state;
         fprintf(stderr, "[input] SW_PAD_SIM: %d simulated Xbox controller(s)\n", g_sim_n);
         return;
     }
@@ -82,6 +101,8 @@ static void load_xinput(void)
         mod = LoadLibraryA(dlls[i]);
         if (!mod) continue;
         g_xinput_get_state = (SwXInputGetStateFn)(void *)GetProcAddress(mod, "XInputGetState");
+        g_xinput_set_state = (SwXInputSetStateFn)(void *)GetProcAddress(mod, "XInputSetState");
+        if (g_xinput_set_state) atexit(rumble_off);   /* no motor left running when the game closes */
         if (g_xinput_get_state) return;
         FreeLibrary(mod);
     }
@@ -869,6 +890,74 @@ int sw_pad_profile_delete(const char *name)
 #endif
 
 static int poll_kind(SwPadState *out);
+
+/* ---- rumble: the game's vibration (sw_hid.c, per motor: left / right of a Pro Controller, low and high band) to an
+ * Xbox controller's motors: the heavy left motor gets the low band, the light right one the high band.  Other
+ * controllers are read through winmm, which has no rumble.  A value the game has not repeated for half a second, or
+ * the menu open, stops it (no motor left running when the game stops sending).  Strength: game menu > Controls
+ * (ingame_settings.json "rumble", 0 - 100 %, 100 when not set). */
+static volatile LONG g_rum_amp[2][2];         /* [motor][band] amplitude x 1000 */
+static volatile LONG g_rum_peak[2];           /* [band]: the strongest since the last output (the game's samples are
+                                                 5 ms apart, the output once a frame: a short knock is not lost) */
+static volatile ULONGLONG g_rum_at;
+static int g_rum_strength = -1;
+static WORD g_rum_sent[2];
+static int g_rum_slot = -1;
+void sw_input_rumble(int motor, float amp_low, float amp_high)
+{
+    if (motor < 0 || motor > 1) return;
+    if (amp_low < 0) amp_low = 0;
+    if (amp_low > 1) amp_low = 1;
+    if (amp_high < 0) amp_high = 0;
+    if (amp_high > 1) amp_high = 1;
+    InterlockedExchange(&g_rum_amp[motor][0], (LONG)(amp_low * 1000));
+    InterlockedExchange(&g_rum_amp[motor][1], (LONG)(amp_high * 1000));
+    for (int band = 0; band < 2; band++) {
+        LONG v = (LONG)((band ? amp_high : amp_low) * 1000), old;
+        while ((old = g_rum_peak[band]) < v && InterlockedCompareExchange(&g_rum_peak[band], v, old) != old) {}
+    }
+    g_rum_at = GetTickCount64();
+}
+int sw_rumble_strength(void)
+{
+    if (g_rum_strength < 0) {
+        const char *e = getenv("SW_RUMBLE");
+        int v = e && *e ? atoi(e) : sw_ingame_get("rumble");
+        g_rum_strength = v < 0 ? 100 : v > 100 ? 100 : v;
+    }
+    return g_rum_strength;
+}
+void sw_rumble_set_strength(int pct)
+{
+    g_rum_strength = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    sw_ingame_set("rumble", g_rum_strength);
+}
+static void rumble_out(void)
+{
+    if (!g_xinput_set_state) return;
+    int slot = g_use[0] == 'x' ? g_use[1] - '0' : -1;
+    int st = sw_rumble_strength();
+    double lo = 0, hi = 0;
+    LONG pk_lo = InterlockedExchange(&g_rum_peak[0], 0), pk_hi = InterlockedExchange(&g_rum_peak[1], 0);
+    if (slot >= 0 && st > 0 && GetTickCount64() - g_rum_at < 500 && !sw_menu_is_open() && !sw_menu_overlay_open()) {
+        for (int m = 0; m < 2; m++) {
+            if (g_rum_amp[m][0] / 1000.0 > lo) lo = g_rum_amp[m][0] / 1000.0;
+            if (g_rum_amp[m][1] / 1000.0 > hi) hi = g_rum_amp[m][1] / 1000.0;
+        }
+        if (pk_lo / 1000.0 > lo) lo = pk_lo / 1000.0;
+        if (pk_hi / 1000.0 > hi) hi = pk_hi / 1000.0;
+    }
+    WORD l = (WORD)(lo * st / 100 * 65535), r = (WORD)(hi * st / 100 * 65535);
+    if (slot != g_rum_slot && g_rum_slot >= 0 && (g_rum_sent[0] || g_rum_sent[1])) {   /* the pad changed: stop the old */
+        SwXinputVibration z = {0, 0};
+        g_xinput_set_state((DWORD)g_rum_slot, &z);
+        g_rum_sent[0] = g_rum_sent[1] = 0;
+    }
+    g_rum_slot = slot;
+    if (slot < 0 || (l == g_rum_sent[0] && r == g_rum_sent[1])) return;
+    SwXinputVibration v = {l, r};
+    if (g_xinput_set_state((DWORD)slot, &v) == 0) { g_rum_sent[0] = l; g_rum_sent[1] = r; }
+}
 /* ---- the controller in use goes away: the nearest other one takes over, with the profile last used on it ----
  * Settings/controller_auto.json {"x0": "Profile 1", "j:054C:0CE6": "PS5"}: the profile last loaded or saved (game
  * menu) while each controller was in use.  When the controller the file chose (DEVICE) stops answering for a second,
@@ -1056,6 +1145,7 @@ int sw_input_poll(SwPadState *out)
     int r = poll_kind(out);
     auto_switch(r);
     auto_profile(r);
+    rumble_out();
     return r;
 #else
     (void)out;

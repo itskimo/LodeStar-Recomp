@@ -512,7 +512,7 @@ enum {
     R_FPS, R_FRAMEGEN, R_DRAWDIST, R_DETAILDIST, R_NPCDIST, R_RES, R_DLAA, R_UPSCALE, R_SHARP, R_COLORS, R_SHADOW, R_ANISO, R_PRESENT, R_COUNTER, R_FULLSCREEN, R_VOLUME, R_SOUND, R_CONTINUE, R_MODS, R_SHOT, R_QUIT,
     R_PRESET, R_RESET, R_SPEED, R_I_CAM, R_I_CPU, R_I_GPU,
     R_I_MENU, R_I_FPS, R_I_PERF, R_I_MODS, R_I_FULL, R_KEYS, R_PAD,
-    R_M_CAM, R_M_SENS, R_M_INV, R_KB_RESET, R_I_PADKIND, R_PAD_DZ, R_PAD_SWAP, R_PAD_ILY, R_PAD_IRY, R_PAD_RESET,
+    R_M_CAM, R_M_SENS, R_M_INV, R_KB_RESET, R_I_PADKIND, R_PAD_DZ, R_PAD_SWAP, R_PAD_ILY, R_PAD_IRY, R_PAD_RESET, R_PAD_RUMBLE,
     R_PROF, R_PROF_SAVE, R_PROF_NEW, R_PROF_DEL,
     R_CH_ON, R_CH_FLY, R_CH_NOCLIP, R_CH_MOON, R_CH_SPEED, R_CH_GRAV, R_CH_NOFALL, R_CH_OFF,
     R_KB0 = 1000, R_PB0 = 2000                            // + the action / Switch button
@@ -599,6 +599,7 @@ static void control_rows(void)
     for (int b = 0; b < 18; b++)
         p[n++] = {K_BIND, sw_pad_action_label(b), "A: press the controller button for it (it leaves any other Switch button it was on).  X: clear.  Esc or 6 seconds: cancel.", R_PB0 + b};
     p[n++] = {K_CHOICE, "Stick dead zone", "How far a stick must move before the game sees it. Higher if the camera or Pokemon drift on their own.", R_PAD_DZ};
+    p[n++] = {K_CHOICE, "Rumble", "How strongly the controller vibrates when the game rumbles. Xbox controllers.", R_PAD_RUMBLE};
     p[n++] = {K_TOGGLE, "Swap sticks", "The left stick turns the camera, the right stick moves (Xbox controllers).", R_PAD_SWAP};
     p[n++] = {K_TOGGLE, "Invert left stick up / down", "Up on the left stick moves down.", R_PAD_ILY};
     p[n++] = {K_TOGGLE, "Invert right stick up / down", "Up on the right stick looks down.", R_PAD_IRY};
@@ -751,6 +752,12 @@ static void value_text(const Row &r, char *buf, size_t n)
         else snprintf(buf, n, "%s", (r.id == R_M_CAM ? cam : inv) ? "On" : "Off");
         break;
     }
+    case R_PAD_RUMBLE: {
+        int st = sw_rumble_strength();
+        if (st) snprintf(buf, n, "%d%%", st);
+        else snprintf(buf, n, "Off");
+        break;
+    }
     case R_PAD_DZ: case R_PAD_SWAP: case R_PAD_ILY: case R_PAD_IRY: {
         int o[4];
         sw_pad_options(&o[0], &o[1], &o[2], &o[3]);
@@ -875,6 +882,9 @@ static void change(const Row &r, int dir)       // left / right
         prof_refresh(false);
         if (g_prof_n) g_prof_sel = (g_prof_sel + (dir < 0 ? g_prof_n - 1 : 1)) % g_prof_n;
         g_reset_armed = 0;
+        return;
+    case R_PAD_RUMBLE:                                         // off, 25 % .. 100 % in steps of 25
+        sw_rumble_set_strength(((sw_rumble_strength() / 25 + (dir < 0 ? 4 : 1)) % 5) * 25);
         return;
     case R_PAD_DZ: case R_PAD_SWAP: case R_PAD_ILY: case R_PAD_IRY: {
         int o[4];
