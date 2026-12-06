@@ -129,7 +129,7 @@ static int text_entry_min(const wchar_t *prompt, const wchar_t *initial, int max
 {
     const char *ans = getenv("SW_SWKBD_ANSWER");
     if (max_len <= 0 || max_len > 500) max_len = 500;
-    if (ans) {
+    if (ans && *ans) {                                     /* empty: the keyboard (tests) */
         MultiByteToWideChar(CP_UTF8, 0, ans, -1, out, max_len + 1);
         out[max_len] = 0;
         return 1;

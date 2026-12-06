@@ -27,6 +27,7 @@
 #include "sw_menu.h"
 #include "sw_mods.h"
 #include "sw_browser_ui.h"
+#include "pinyin_table.h"
 
 extern "C" void perfhud_layout(float W, float H, float s, ImFont *body, ImFont *small, ImFont *hud_big, ImFont *hud);   // sw_perfhud.cpp
 extern "C" void vk_queue_lock(void);
@@ -252,15 +253,21 @@ static void font_need(const wchar_t *t)
         if (!have && g_cjk_n < 2048) { g_cjk_more[g_cjk_n++] = (ImWchar)c; g_font_rebuild = 1; }
     }
 }
-static void merge_cjk(ImFontAtlas *fa, const char *win, float size)
+// The glyph ranges of the CJK fonts: built once per atlas (fonts_up) - the atlas keeps the pointer until it is built,
+// so every merge must use the same, unchanged array (ImVector::clear frees it)
+static ImVector<ImWchar> g_cjk_ranges;
+static void cjk_ranges_build(void)
 {
-    static ImVector<ImWchar> ranges;
-    ranges.clear();
+    g_cjk_ranges.clear();
     ImFontGlyphRangesBuilder rb;
     static const ImWchar base[] = {0x3000, 0x30ff, 0x3130, 0x318f, 0xff01, 0xff5e, 0};
     rb.AddRanges(base);
     for (int i = 0; i < g_cjk_n; i++) rb.AddChar(g_cjk_more[i]);
-    rb.BuildRanges(&ranges);
+    rb.BuildRanges(&g_cjk_ranges);
+}
+static void merge_cjk(ImFontAtlas *fa, const char *win, float size)
+{
+    const ImVector<ImWchar> &ranges = g_cjk_ranges;
     static const char *const files[] = {"YuGothM.ttc", "msgothic.ttc", "malgun.ttf", "msyh.ttc"};   // first has it, wins
     for (const char *f : files) {
         char q[MAX_PATH + 32];
@@ -277,6 +284,7 @@ static int fonts_up(float scale)
 {
     ImFontAtlas *fa = ImGui::GetIO().Fonts;
     fa->Clear();
+    cjk_ranges_build();
     char win[MAX_PATH], p[MAX_PATH + 32];
     UINT n = GetWindowsDirectoryA(win, MAX_PATH);
     if (!n || n >= MAX_PATH) strcpy(win, "C:\\Windows");
@@ -1425,7 +1433,10 @@ struct Key { int row; float x0, x1; int id; };          // id: index into the pa
 enum { K_SHIFT = -1, K_SYMS = -2, K_SPACE = -3, K_DEL = -4, K_OK = -5 };
 // The modes (X or the mode key cycles them).  Kana: the three keys at the end of the last row change the kana before
 // the cursor (voiced, semi-voiced, small), as on a Japanese keyboard.  Hangul: the letters join into syllables.
-enum { P_ABC, P_SYM, P_HIRA, P_KATA, P_HANGUL, P_COUNT };
+// Pinyin: the letters gather (no tones; v for u-umlaut) and the top row turns into the characters they read as, most
+// used first - a digit key / 1-0 on the PC picks one, '-' shows more, Space the first, Delete a letter back, OK the
+// letters as they are.  "nihao": pick for "ni", then the rest is "hao".  Table: ui/pinyin_table.h (Unihan).
+enum { P_ABC, P_SYM, P_HIRA, P_KATA, P_HANGUL, P_PINYIN, P_COUNT };
 struct Page { const wchar_t *rows[4]; int cols; const char *name; };
 static const Page kPages[P_COUNT] = {
     {{L"1234567890-", L"qwertyuiop/", L"asdfghjkl:'", L"zxcvbnm,.?!"}, 11, "abc"},
@@ -1444,6 +1455,7 @@ static const Page kPages[P_COUNT] = {
       L"\x3142\x3148\x3137\x3131\x3145\x315b\x3155\x3151\x3150\x3154!",
       L"\x3141\x3134\x3147\x3139\x314e\x3157\x3153\x314f\x3163.,",
       L"\x314b\x314c\x314a\x314d\x3160\x315c\x3161?~'\""}, 11, "\xed\x95\x9c"},
+    {{L"1234567890-", L"qwertyuiop'", L"asdfghjkl\x3001\x3002", L"zxcvbnm\xff0c\xff1f\xff01\xff1a"}, 11, "\xe6\x8b\xbc"},
 };
 static const wchar_t K_DAKU = 0x309b, K_HANDAKU = 0x309c, K_SMALL = 0x5c0f;
 static Key g_keys[64];
@@ -1455,6 +1467,8 @@ static double g_msg_t = -10;
 static char g_msg[96];
 static uint64_t g_raw_prev;
 
+static char g_py[32];                                    // pinyin: the letters typed, not yet a character
+static int g_pyn, g_cpage;
 static int cols(void) { return kPages[g_page].cols; }
 static wchar_t page_char(int p, int id) { int c = kPages[p].cols; return kPages[p].rows[id / c][id % c]; }
 static void build(void)                                  // the keys of this mode (x in columns of the mode)
@@ -1573,6 +1587,84 @@ static wchar_t kana_mod(wchar_t c, wchar_t how)
     if (!r) return 0;
     return (wchar_t)(kata && r != 0x3094 ? r + 0x60 : kata ? 0x30f4 : r);
 }
+// ---- pinyin: the characters the letters read as (the longest syllable they start with; letters that start no
+// syllable yet, as "zh": the first characters of each syllable they begin).  *used: the letters a pick takes.
+static int py_cands(wchar_t *out, int max, int *used)
+{
+    *used = 0;
+    if (!g_pyn) return 0;
+    for (int L = g_pyn; L > 0; L--)
+        for (const auto &e : kPinyin)
+            if ((int)strlen(e.py) == L && !strncmp(e.py, g_py, (size_t)L)) {
+                static wchar_t w[4096];
+                int n = MultiByteToWideChar(CP_UTF8, 0, e.chars, -1, w, 4096) - 1;
+                if (n <= 0) return 0;
+                if (n > max) n = max;
+                memcpy(out, w, (size_t)n * sizeof(wchar_t));
+                *used = L;
+                return n;
+            }
+    int n = 0;                                           // a beginning: round robin over the syllables it begins
+    for (int rank = 0; rank < 4 && n < max; rank++)
+        for (const auto &e : kPinyin) {
+            if (strncmp(e.py, g_py, (size_t)g_pyn) || n >= max) continue;
+            wchar_t w[2048];
+            int m = MultiByteToWideChar(CP_UTF8, 0, e.chars, -1, w, 2048) - 1;
+            if (m > rank) out[n++] = w[rank];
+        }
+    *used = g_pyn;
+    return n;
+}
+static void py_take(int n)                               // the first n letters gone (a pick, or Delete)
+{
+    if (n > g_pyn) n = g_pyn;
+    memmove(g_py, g_py + n, (size_t)(g_pyn - n + 1));
+    g_pyn -= n;
+    g_cpage = 0;
+}
+static bool py_pick(int i)                               // candidate i of this page typed
+{
+    static wchar_t c[600];
+    int used, n = py_cands(c, 600, &used), at = g_cpage * 10 + i;
+    if (!n) { say("No characters read like that"); return false; }
+    if (at >= n) return false;
+    put(c[at]);
+    py_take(used);
+    return true;
+}
+static void py_flush(void)                               // the letters typed as letters (OK, another mode)
+{
+    for (int i = 0; i < g_pyn; i++) put((wchar_t)g_py[i]);
+    py_take(g_pyn);
+}
+// a key in pinyin mode: true when it was for the letters (else it is typed as usual)
+static bool py_key(wchar_t ch)
+{
+    if (g_page != P_PINYIN) return false;
+    if (ch >= L'a' && ch <= L'z') {
+        if (g_pyn < 30) { g_py[g_pyn++] = (char)ch; g_py[g_pyn] = 0; g_cpage = 0; }
+        return true;
+    }
+    if (!g_pyn) return false;
+    if (ch >= L'0' && ch <= L'9') { py_pick(ch == L'0' ? 9 : ch - L'1'); return true; }
+    if (ch == L'-' || ch == L'=') {                      // the next ten (round to the first after the last)
+        static wchar_t c[600];
+        int used, n = py_cands(c, 600, &used);
+        g_cpage = (g_cpage + 1) * 10 < n ? g_cpage + 1 : 0;
+        return true;
+    }
+    if (ch == L' ') { py_pick(0); return true; }
+    if (ch == L'\'') return true;                        // a syllable mark: picks split them anyway
+    py_pick(0);                                          // punctuation: the first character, then the mark
+    return false;
+}
+static bool py_back(void) { if (!g_pyn) return false; g_py[--g_pyn] = 0; g_cpage = 0; return true; }
+static void next_page(void)
+{
+    py_flush();
+    g_page = (g_page + 1) % P_COUNT;
+    g_compose = 0;
+}
 static void del(void)
 {
     if (!g_caret) return;
@@ -1597,12 +1689,13 @@ static void press(const Key &k)
     g_cancel_armed = 0;
     switch (k.id) {
     case K_SHIFT: g_shift = !g_shift; break;
-    case K_SYMS: g_page = (g_page + 1) % P_COUNT; g_compose = 0; break;
-    case K_SPACE: put(L' '); g_compose = 0; break;
-    case K_DEL: del(); g_compose = 0; break;
-    case K_OK: finish(1); break;
+    case K_SYMS: next_page(); break;
+    case K_SPACE: if (!py_key(L' ')) put(L' '); g_compose = 0; break;
+    case K_DEL: if (!py_back()) del(); g_compose = 0; break;
+    case K_OK: if (g_pyn) py_flush(); else finish(1); break;
     default: {
         wchar_t ch = key_char(k.id);
+        if (g_page == P_PINYIN && !(g_shift && ch >= L'a' && ch <= L'z') && py_key(ch)) break;   // Shift: a capital
         if (ch == K_DAKU || ch == K_HANDAKU || ch == K_SMALL) {   // changes the kana before the cursor
             wchar_t m = g_caret ? kana_mod(g_text[g_caret - 1], ch) : 0;
             if (m) g_text[g_caret - 1] = m;
@@ -1685,15 +1778,15 @@ static void layout_kbd(float W, float H, float s)
     if (rep(ImGuiKey_GamepadDpadDown)) g_sel = nearest((cur.row + 1) % 5, (cur.x0 + cur.x1) / 2);
     if (tap(ImGuiKey_GamepadFaceDown)) press(g_keys[g_sel]);
     if (!g_inited) return;                               // OK answered it
-    if (rep(ImGuiKey_GamepadFaceRight)) { del(); g_cancel_armed = 0; }
-    if (rep(ImGuiKey_GamepadFaceUp)) { put(L' '); g_cancel_armed = 0; }
+    if (rep(ImGuiKey_GamepadFaceRight)) { if (!py_back()) del(); g_cancel_armed = 0; }
+    if (rep(ImGuiKey_GamepadFaceUp)) { if (!py_key(L' ')) put(L' '); g_cancel_armed = 0; }
     if (rep(ImGuiKey_GamepadL1) && g_caret > 0) { g_caret--; g_compose = 0; }
     if (rep(ImGuiKey_GamepadR1) && g_caret < g_len) { g_caret++; g_compose = 0; }
     if (down & (1ull << 4)) g_shift = g_shift ? 0 : 2;  // left stick click: Caps on / off
-    if (tap(ImGuiKey_GamepadFaceLeft)) { g_page = (g_page + 1) % P_COUNT; g_compose = 0; }
+    if (tap(ImGuiKey_GamepadFaceLeft)) next_page();
     if (g_built != g_page) build();
     bool minus = (raw >> 11) & 1, plus = (raw >> 10) & 1;
-    if ((down >> 10) & 1 && !minus) { finish(1); if (!g_inited) return; }
+    if ((down >> 10) & 1 && !minus) { if (g_pyn) py_flush(); else { finish(1); if (!g_inited) return; } }
     if ((down >> 11) & 1 && !plus) {                     // Minus: cancel (twice: the name typed is lost)
         if (g_cancel_armed) { finish(0); return; }
         g_cancel_armed = 1;
@@ -1702,13 +1795,15 @@ static void layout_kbd(float W, float H, float s)
     for (int i = 0; i < io.InputQueueCharacters.Size; i++) {
         ImWchar ch = io.InputQueueCharacters[i];
         if (ch < 32 || ch == 127) continue;
+        g_cancel_armed = 0;
+        if (py_key((wchar_t)ch)) continue;
         put((wchar_t)ch);
         g_compose = 0;
         flash_char((wchar_t)ch);
         g_cancel_armed = 0;
     }
     io.InputQueueCharacters.resize(0);
-    if (rep(ImGuiKey_Backspace)) { del(); g_cancel_armed = 0; }
+    if (rep(ImGuiKey_Backspace)) { if (!py_back()) del(); g_cancel_armed = 0; }
     if (rep(ImGuiKey_Delete) && g_caret < g_len) {
         g_caret++;
         del();
@@ -1717,7 +1812,7 @@ static void layout_kbd(float W, float H, float s)
     if (rep(ImGuiKey_RightArrow) && g_caret < g_len) { g_caret++; g_compose = 0; }
     if (tap(ImGuiKey_Home)) g_caret = 0;
     if (tap(ImGuiKey_End)) g_caret = g_len;
-    if (tap(ImGuiKey_Enter) || tap(ImGuiKey_KeypadEnter)) { finish(1); if (!g_inited) return; }
+    if (tap(ImGuiKey_Enter) || tap(ImGuiKey_KeypadEnter)) { if (g_pyn) py_flush(); else { finish(1); if (!g_inited) return; } }
     if (tap(ImGuiKey_Escape)) {
         if (g_cancel_armed) { finish(0); return; }
         g_cancel_armed = 1;
@@ -1804,8 +1899,25 @@ static void layout_kbd(float W, float H, float s)
         ImVec2 ts = text_size(small, fsm, cnt);
         text(dl, small, fsm, ImVec2(bx1 - 16 * s - ts.x, (by0 + by1) / 2 - ts.y / 2), RGB3(MUTED, ease), cnt);
     }
+    // pinyin: the letters gathering, and the characters they read as (also on the top row's keys)
+    static wchar_t cand[600];
+    int cand_used = 0, cand_n = g_page == P_PINYIN ? py_cands(cand, 600, &cand_used) : 0;
+    char pyline[400];
+    if (g_pyn) {
+        wchar_t w[200];
+        int o = swprintf(w, 200, L"%hs   ", g_py);
+        for (int i = 0; i < 10 && g_cpage * 10 + i < cand_n && o < 180; i++)
+            o += swprintf(w + o, 200 - o, L"%d %lc  ", (i + 1) % 10, cand[g_cpage * 10 + i]);
+        if (!cand_n) swprintf(w + o, 200 - o, L"(no characters)");
+        else if (cand_n > 10) swprintf(w + o, 200 - o, L"  - more (%d/%d)", g_cpage + 1, (cand_n + 9) / 10);
+        font_need(w);
+        WideCharToMultiByte(CP_UTF8, 0, w, -1, pyline, sizeof pyline, NULL, NULL);
+    }
     const char *note = g_cancel_armed ? "Press again to cancel - the game gets no name"
-                     : ImGui::GetTime() - g_msg_t < 2.5 ? g_msg : "You can also type on your keyboard";
+                     : ImGui::GetTime() - g_msg_t < 2.5 ? g_msg
+                     : g_pyn ? pyline
+                     : g_page == P_PINYIN ? "Pinyin: type the letters (v for \xc3\xbc), then pick the character"
+                     : "You can also type on your keyboard";
     text(dl, small, fsm, ImVec2(bx0 + 6 * s, by1 + 6 * s), g_cancel_armed || ImGui::GetTime() - g_msg_t < 2.5 ? C(168, 64, 47, ease) : RGB3(MUTED, ease), note);
 
     // the keys
@@ -1837,6 +1949,11 @@ static void layout_kbd(float W, float H, float s)
         default: {
             wchar_t ch[2] = {page_char(g_page, k.id), 0};
             if (caps) ch[0] = shifted(ch[0]);
+            if (g_pyn && k.row == 0) {                    // the characters to pick, '-' more
+                int at = g_cpage * 10 + k.id;
+                ch[0] = k.id == 10 ? (cand_n > 10 ? L'\x00bb' : L' ') : at < cand_n ? cand[at] : L' ';
+                if (k.id < 10) f = big, fz = fbig;
+            }
             WideCharToMultiByte(CP_UTF8, 0, ch, -1, lab, sizeof lab, NULL, NULL);
         }
         }
