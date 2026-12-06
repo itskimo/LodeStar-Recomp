@@ -806,6 +806,18 @@ int sw_mem_map(SwCpu *c, u64 addr, u64 size, const void *data, u64 data_size)
                 sw_report("fatal: guest page 0x%llx is occupied by host memory (state 0x%lx, type 0x%lx, "
                           "allocation base %p)\n", (unsigned long long)(page << SW_PAGE_BITS),
                           (unsigned long)mi.State, (unsigned long)mi.Type, mi.AllocationBase);
+                {   /* what it is: our own reservation (the scan) or the host's, and the host regions known */
+                    u64 pa = page << SW_PAGE_BITS;
+                    int in_hole = 0;
+                    for (int k = 0; k < g_host_hole_n; k++) in_hole |= pa >= g_host_hole[k].lo && pa < g_host_hole[k].hi;
+                    sw_report("fatal: region size 0x%llx, protect 0x%lx / alloc protect 0x%lx; %s a host region known at "
+                              "start-up (%d known); mapping 0x%llx size 0x%llx (%s)\n", (unsigned long long)mi.RegionSize,
+                              (unsigned long)mi.Protect, (unsigned long)mi.AllocationProtect, in_hole ? "in" : "not in",
+                              g_host_hole_n, (unsigned long long)addr, (unsigned long long)size, data ? "data" : "no data");
+                    for (int k = 0; k < g_host_hole_n; k++)
+                        sw_report("fatal:   host region 0x%llx - 0x%llx\n", (unsigned long long)g_host_hole[k].lo,
+                                  (unsigned long long)g_host_hole[k].hi);
+                }
                 exit(70);
             }
         }
