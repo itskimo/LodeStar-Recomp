@@ -115,10 +115,17 @@ void sw_kbd_finish(int ok, const wchar_t *text);
 
 /* movement cheats (src/sw_cheats.c, game 1.0.0): nothing works until SW_CHEAT_ENABLED is on.  Speed and gravity are
  * x10 (10 = normal). */
-enum { SW_CHEAT_ENABLED, SW_CHEAT_FLY, SW_CHEAT_NOCLIP, SW_CHEAT_NOFALL, SW_CHEAT_MOONJUMP, SW_CHEAT_SPEED, SW_CHEAT_GRAVITY };
+enum { SW_CHEAT_ENABLED, SW_CHEAT_FLY, SW_CHEAT_NOCLIP, SW_CHEAT_NOFALL, SW_CHEAT_MOONJUMP, SW_CHEAT_SPEED, SW_CHEAT_GRAVITY,
+       SW_CHEAT_GOD };
 int  sw_cheat_available(void);
 int  sw_cheat_get(int k);
 void sw_cheat_set(int k, int v);
+/* one-off cheats, done at the next game frame (a message says how it went): save the place you stand in spot 0..2,
+ * go back to it, or get unstuck (back to where you last stood on solid ground, a few seconds ago).  Spots are kept
+ * until the game closes. */
+enum { SW_CHEAT_SAVE_SPOT, SW_CHEAT_GO_SPOT, SW_CHEAT_UNSTUCK };
+void sw_cheat_do(int act, int slot);
+int  sw_cheat_spot_saved(int slot);
 
 /* live sound volume (src/sw_ipc.c, waveOut): 0..100 */
 int  sw_audio_volume(void);

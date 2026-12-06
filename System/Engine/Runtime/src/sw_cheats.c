@@ -17,6 +17,11 @@
  *  - They are called from the field camera update (sw_hooks.c camauto_wrap, the game's main thread, once a frame)
  *    with the caller's registers saved: the same thread the scripts call them from.
  * The player's controller: the one nearest the camera's target among those used in the last second.
+ *  - Invincible: PlayerStatusComponent keeps its invincible flags in bits 0-2 at +0x3b0 (SetInvincible 0x25c3630 sets
+ *    bit n, IsInvincible tests the three); the object comes from its bool getters (main 0x23531b4, IsThrowStartable
+ *    runs every frame in the field), and bit 2 is set each frame while the cheat is on.
+ *  - Saved spots, get unstuck: Warp to a kept position and rotation; while cheats are on, where the player stands
+ *    still on the ground is kept every 0.5 s (12 s), and unstuck goes to the newest one at least 3 s old.
  *
  * SW_CHEAT_PROBE=1: logs the table, the controllers seen and their positions every 5 s (research). */
 #include "sw_rt.h"
@@ -46,6 +51,11 @@ static int g_probe, g_ok;
 
 /* ---- settings (the menu sets them; any thread) ---- */
 static volatile LONG g_enabled, g_fly, g_noclip, g_nofall, g_moon, g_speed = 10, g_grav = 10;   /* speed, gravity: x10 */
+static volatile LONG g_god;
+static volatile LONG g_act = -1;                     /* a one-off cheat waiting for the next frame: act * 4 + slot */
+static struct { float pos[4], rot[4]; int ok; } g_spot[3];
+int  sw_cheat_spot_saved(int slot) { return slot >= 0 && slot < 3 && g_spot[slot].ok; }
+void sw_cheat_do(int act, int slot) { InterlockedExchange(&g_act, act * 4 + (slot & 3)); }
 int  sw_cheat_available(void) { return g_ok; }
 int  sw_cheat_get(int k)
 {
@@ -57,6 +67,7 @@ int  sw_cheat_get(int k)
     case SW_CHEAT_MOONJUMP: return g_moon;
     case SW_CHEAT_SPEED: return g_speed;
     case SW_CHEAT_GRAVITY: return g_grav;
+    case SW_CHEAT_GOD: return g_god;
     }
     return 0;
 }
@@ -70,6 +81,7 @@ void sw_cheat_set(int k, int v)
     case SW_CHEAT_MOONJUMP: InterlockedExchange(&g_moon, v != 0); break;
     case SW_CHEAT_SPEED: InterlockedExchange(&g_speed, v < 5 ? 5 : v > 100 ? 100 : v); break;
     case SW_CHEAT_GRAVITY: InterlockedExchange(&g_grav, v < 0 ? 0 : v > 30 ? 30 : v); break;
+    case SW_CHEAT_GOD: InterlockedExchange(&g_god, v != 0); break;
     }
 }
 
@@ -170,6 +182,50 @@ static void self_wrap(SwCpu *c)
     g_cc[i].obj = obj;
 }
 
+/* ---- the player's status (PlayerStatusComponent): its bool getters (main 0x23531b4: L, member pointer; the object is
+ * argument 1, a userdata holding the pointer at its 8-aligned start) run about every frame (IsThrowStartable): the
+ * object, and the usertype's table (upvalue 1, as above) ---- */
+#define PS_CALL 0x23531b4ull
+enum { PS_THROWOK = 0xb0, PS_SETINV = 0xf8, PS_RESETINV = 0x110, PS_ISINV = 0x128 };
+static void (*g_ps_orig)(SwCpu *c);
+static volatile u64 g_ps_table, g_ps_obj;
+static volatile ULONGLONG g_ps_seen;
+static void ps_wrap(SwCpu *c)
+{
+    u64 obj = 0, mp = c->x[1];
+    {
+        Saved s;
+        save(c, &s);
+        c->x[1] = 1;
+        sw_call(c, LUA_UPVAL);
+        u64 ud = c->x[0];
+        restore(c, &s);
+        if (ud) obj = *(const u64 *)(uintptr_t)(ud + ((0 - ud) & 7));
+    }
+    if (!g_ps_table) {
+        Saved s;
+        save(c, &s);
+        c->x[1] = (u64)(u32)0xfff0b9d6u;
+        sw_call(c, LUA_UPVAL);
+        u64 t = c->x[0];
+        restore(c, &s);
+        if (t && mp == t + PS_THROWOK) {
+            g_ps_table = t;
+            fprintf(stderr, "[cheats] status table 0x%llx: SetInvincible 0x%llx/%llx ResetInvincible 0x%llx/%llx "
+                    "IsInvincible 0x%llx/%llx\n", (unsigned long long)t,
+                    (unsigned long long)*(u64 *)(uintptr_t)(t + PS_SETINV), (unsigned long long)*(u64 *)(uintptr_t)(t + PS_SETINV + 8),
+                    (unsigned long long)*(u64 *)(uintptr_t)(t + PS_RESETINV), (unsigned long long)*(u64 *)(uintptr_t)(t + PS_RESETINV + 8),
+                    (unsigned long long)*(u64 *)(uintptr_t)(t + PS_ISINV), (unsigned long long)*(u64 *)(uintptr_t)(t + PS_ISINV + 8));
+        }
+    }
+    if (g_ps_table && mp == g_ps_table + PS_THROWOK && obj) {
+        if (obj != g_ps_obj) fprintf(stderr, "[cheats] player status 0x%llx\n", (unsigned long long)obj);
+        g_ps_obj = obj;
+        g_ps_seen = GetTickCount64();
+    }
+    g_ps_orig(c);
+}
+
 void sw_cheats_init(void)
 {
     g_probe = getenv("SW_CHEAT_PROBE") != NULL;
@@ -179,6 +235,7 @@ void sw_cheats_init(void)
     }
     if (!sw_hooks_install(CC_SELF, self_wrap, &g_self_orig)) { fprintf(stderr, "[cheats] no hook: off\n"); return; }
     g_ok = 1;
+    if (!sw_hooks_install(PS_CALL, ps_wrap, &g_ps_orig)) fprintf(stderr, "[cheats] no status hook: no invincibility\n");
     fprintf(stderr, "[cheats] movement cheats ready (Cheats tab of the game menu)\n");
 }
 
@@ -189,6 +246,7 @@ static volatile LONG64 g_btn;
 static volatile LONG g_lx, g_ly;
 static double g_test_t0 = -1, g_test_up0, g_test_up1, g_test_lx, g_test_ly, g_test_st0, g_test_st1, g_test_w0 = -1, g_test_w1;
 static int g_test;
+static double g_test_spot0 = -1, g_test_spot1 = -1, g_test_unstuck = -1;   /* SW_CHEATS spot=<save s>,<go s> unstuck=<s> */
 u64 sw_cheats_input(u64 b, int *plx, int *ply)
 {
     if (g_test && g_test_w0 >= 0 && g_test_t0 >= 0) {     /* test walk=: the game's own stick forward */
@@ -211,13 +269,16 @@ static void test_init(void)
 {
     const char *e = getenv("SW_CHEATS");
     if (!e) return;
+    const char *q;
     g_test = 1;
     g_enabled = 1;
     if (strstr(e, "fly")) g_fly = 1;
     if (strstr(e, "noclip")) g_noclip = 1;
     if (strstr(e, "nofall")) g_nofall = 1;
     if (strstr(e, "moon")) g_moon = 1;
-    const char *q;
+    if (strstr(e, "god")) g_god = 1;
+    if ((q = strstr(e, "spot="))) sscanf(q + 5, "%lf,%lf", &g_test_spot0, &g_test_spot1);
+    if ((q = strstr(e, "unstuck="))) g_test_unstuck = atof(q + 8);
     if ((q = strstr(e, "speed="))) g_speed = atoi(q + 6);
     if ((q = strstr(e, "gravity="))) g_grav = atoi(q + 8);
     if ((q = strstr(e, "walk="))) sscanf(q + 5, "%lf-%lf", &g_test_w0, &g_test_w1);
@@ -235,6 +296,35 @@ static ULONGLONG g_safe_until;                             /* falling distance r
 static LARGE_INTEGER g_last_t, g_qpf;
 static float g_prev[4];                                    /* speed: where the player was last frame */
 static int g_have_prev;
+static int g_god_set;                                      /* invincible: our bit is set */
+#define GOD_BIT 4ull                                       /* PlayerStatusComponent +0x3b0: invincible bits 0-2 */
+#define NSAFE 24
+static struct { float pos[4], rot[4]; ULONGLONG at; } g_safe[NSAFE];   /* where the player stood, every 0.5 s */
+static int g_safe_n;
+static ULONGLONG g_safe_next;
+static float g_safe_last_y;
+
+/* invincible: the player status object (ps_wrap) is used every frame in the field; only then is it written */
+static void god_tick(int on)
+{
+    u64 o = g_ps_obj;
+    if (!o || GetTickCount64() - g_ps_seen > 1000) { if (!on) g_god_set = 0; return; }
+    volatile u64 *f = (volatile u64 *)(uintptr_t)(o + 0x3b0);
+    if (on) {
+        if (!g_god_set) fprintf(stderr, "[cheats] invincible on (status 0x%llx flags 0x%llx)\n", (unsigned long long)o,
+                                (unsigned long long)(*f | GOD_BIT));
+        *f |= GOD_BIT; g_god_set = 1;
+    }
+    else if (g_god_set) { *f &= ~GOD_BIT; g_god_set = 0; }
+}
+static void warp_to(SwCpu *c, u64 pl, const float p[4], const float r[4])
+{
+    float zero[4] = {0, 0, 0, 0};
+    call_p(c, pl, M_VEL_SET, zero, NULL);
+    call_p(c, pl, M_WARP, p, r);
+    call_0(c, pl, M_FALLRESET);
+    if (g_fly || g_noclip) { g_fly_y = p[1]; g_holding = 0; }
+}
 
 static u64 find_player(SwCpu *c, float cam[3])
 {
@@ -278,7 +368,19 @@ void sw_cheats_tick(SwCpu *c)
     int fly = en && (g_fly || g_noclip), noclip = en && g_noclip, moon = en && g_moon && !fly;
     int amp = en && g_speed != 10, grav = en && g_grav != 10;
     ULONGLONG now = GetTickCount64();
-    int busy = fly || moon || amp || grav || (en && g_nofall) || g_was_free || g_was_amp || g_was_grav || now < g_safe_until;
+    if (g_god_set && !(en && g_god)) god_tick(0);
+    if (en && g_god) god_tick(1);
+    int act = g_act;
+    if (act >= 0 && !en) { InterlockedExchange(&g_act, -1); act = -1; }
+    if (g_test && en) {                                    /* SW_CHEATS spot= / unstuck=: the menu's buttons */
+        static int sdone, gdone, udone;
+        if (!sdone && g_test_spot0 >= 0 && tt >= g_test_spot0) { sdone = 1; act = SW_CHEAT_SAVE_SPOT * 4; }
+        else if (!gdone && g_test_spot1 >= 0 && tt >= g_test_spot1) { gdone = 1; act = SW_CHEAT_GO_SPOT * 4; }
+        else if (!udone && g_test_unstuck >= 0 && tt >= g_test_unstuck) { udone = 1; act = SW_CHEAT_UNSTUCK * 4; }
+        if (act >= 0) InterlockedExchange(&g_act, act);
+    }
+    int busy = fly || moon || amp || grav || (en && g_nofall) || g_was_free || g_was_amp || g_was_grav ||
+               now < g_safe_until || en || act >= 0;
     static ULONGLONG next_find, next_probe;
     int probe_now = g_probe && now >= next_probe;
     if (!busy && !probe_now) { g_player = 0; return; }
@@ -302,6 +404,51 @@ void sw_cheats_tick(SwCpu *c)
     float speed = g_speed / 10.0f;
     float pos[4], rot[4];
     call_vec(c, pl, M_POS, pos);
+
+    if (act >= 0 && InterlockedCompareExchange(&g_act, -1, act) == act) {   /* a one-off cheat from the menu */
+        int a = act / 4, slot = act & 3;
+        char msg[96];
+        msg[0] = 0;
+        if (a == SW_CHEAT_SAVE_SPOT && slot < 3) {
+            memcpy(g_spot[slot].pos, pos, sizeof pos);
+            call_vec(c, pl, 0x650, g_spot[slot].rot);
+            g_spot[slot].ok = 1;
+            snprintf(msg, sizeof msg, "Spot %d saved", slot + 1);
+        } else if (a == SW_CHEAT_GO_SPOT && slot < 3) {
+            if (g_spot[slot].ok) {
+                warp_to(c, pl, g_spot[slot].pos, g_spot[slot].rot);
+                memcpy(pos, g_spot[slot].pos, sizeof pos);
+                g_safe_until = now + 6000;
+                g_safe_n = 0;
+                snprintf(msg, sizeof msg, "Back at spot %d", slot + 1);
+            } else snprintf(msg, sizeof msg, "Spot %d is empty: save it first", slot + 1);
+        } else if (a == SW_CHEAT_UNSTUCK) {
+            int k = -1;                                    /* the newest place at least 3 s old */
+            for (int i = g_safe_n - 1; i >= 0; i--) if (now - g_safe[i].at >= 3000) { k = i; break; }
+            if (k < 0 && g_safe_n) k = 0;
+            if (k >= 0) {
+                warp_to(c, pl, g_safe[k].pos, g_safe[k].rot);
+                memcpy(pos, g_safe[k].pos, sizeof pos);
+                g_safe_until = now + 6000;
+                g_safe_n = k;                              /* the places after it led here: forgotten */
+                snprintf(msg, sizeof msg, "Back where you last stood");
+            } else snprintf(msg, sizeof msg, "No safe place known yet: walk a few steps first");
+        }
+        if (msg[0]) { sw_menu_toast(msg); fprintf(stderr, "[cheats] %s (%.2f %.2f %.2f)\n", msg, pos[0], pos[1], pos[2]); }
+    }
+    if (en && !fly && !(moon && (btn & B_UP)) && now >= g_safe_next) {   /* get unstuck: where the player stands still on the ground */
+        float vel[4];
+        g_safe_next = now + 500;
+        call_vec(c, pl, M_VEL_GET, vel);
+        if (fabsf(vel[1]) < 0.5f && fabsf(pos[1] - g_safe_last_y) < 0.25f) {
+            if (g_safe_n == NSAFE) { memmove(g_safe, g_safe + 1, sizeof g_safe[0] * (NSAFE - 1)); g_safe_n--; }
+            memcpy(g_safe[g_safe_n].pos, pos, sizeof pos);
+            call_vec(c, pl, 0x650, g_safe[g_safe_n].rot);
+            g_safe[g_safe_n].at = now;
+            g_safe_n++;
+        }
+        g_safe_last_y = pos[1];
+    }
 
     if (fly) {
         if (!g_was_free) { g_fly_y = pos[1]; g_was_free = 1; g_holding = 0; }

@@ -514,7 +514,8 @@ enum {
     R_I_MENU, R_I_FPS, R_I_PERF, R_I_MODS, R_I_FULL, R_KEYS, R_PAD,
     R_M_CAM, R_M_SENS, R_M_INV, R_KB_RESET, R_I_PADKIND, R_PAD_DZ, R_PAD_SWAP, R_PAD_ILY, R_PAD_IRY, R_PAD_RESET, R_PAD_RUMBLE,
     R_PROF, R_PROF_SAVE, R_PROF_NEW, R_PROF_DEL,
-    R_CH_ON, R_CH_FLY, R_CH_NOCLIP, R_CH_MOON, R_CH_SPEED, R_CH_GRAV, R_CH_NOFALL, R_CH_OFF,
+    R_CH_ON, R_CH_FLY, R_CH_NOCLIP, R_CH_MOON, R_CH_SPEED, R_CH_GRAV, R_CH_NOFALL, R_CH_GOD, R_CH_SPOT,
+    R_CH_SPOT_SAVE, R_CH_SPOT_GO, R_CH_UNSTUCK, R_CH_OFF,
     R_KB0 = 1000, R_PB0 = 2000                            // + the action / Switch button
 };
 static const Row kGraphics[] = {
@@ -565,6 +566,11 @@ static const Row kCheats[] = {
     {K_CHOICE, "Move speed", "How fast you walk and run (and fly with No clipping). 1x is normal.", R_CH_SPEED},
     {K_CHOICE, "Gravity", "Lower: longer falls and jumps from Pokemon you ride. 100% is normal.", R_CH_GRAV},
     {K_TOGGLE, "No fall damage", "Falling from any height does not hurt or make you black out.", R_CH_NOFALL},
+    {K_TOGGLE, "Invincible", "Wild Pokemon attacks do not hurt you or knock you down.", R_CH_GOD},
+    {K_CHOICE, "Saved spot", "Which of the three spots the two buttons below use. Spots are kept until the game closes; use them in the same area you saved them in.", R_CH_SPOT},
+    {K_ACTION, "Save this spot", "Remember the place you stand in the chosen spot.", R_CH_SPOT_SAVE},
+    {K_ACTION, "Go to the spot", "Jump back to the chosen spot.", R_CH_SPOT_GO},
+    {K_ACTION, "Get unstuck", "Stuck in a wall, a rock or the sky? Back to where you last stood on solid ground, a few seconds ago.", R_CH_UNSTUCK},
     {K_ACTION, "Turn all cheats off", "Everything back to normal (speed 1x, gravity 100%).", R_CH_OFF},
 };
 static const int kChSpeed[] = {5, 10, 15, 20, 30, 50, 100}, kChGrav[] = {0, 3, 5, 10, 15, 20};
@@ -685,16 +691,18 @@ static const char *info_value(int id)
     }
 }
 static bool toggled_on(int id);
+static int g_ch_spot;                                    // the Cheats tab's chosen saved spot (0..2)
 static void value_text(const Row &r, char *buf, size_t n)
 {
     if (r.id >= R_CH_ON && r.id <= R_CH_OFF) {                // the Cheats tab
         bool en = sw_cheat_get(SW_CHEAT_ENABLED) != 0;
         if (!sw_cheat_available()) { snprintf(buf, n, "%s", r.id == R_CH_ON ? "Game 1.0.0 only" : ""); return; }
         if (r.id == R_CH_ON) { snprintf(buf, n, "%s", g_reset_armed == R_CH_ON ? "Press again to turn on" : en ? "On" : "Off"); return; }
-        if (r.id == R_CH_OFF) { buf[0] = 0; return; }
+        if (r.id == R_CH_OFF || ((r.id == R_CH_SPOT_SAVE || r.id == R_CH_SPOT_GO || r.id == R_CH_UNSTUCK) && en)) { buf[0] = 0; return; }
         if (!en) { snprintf(buf, n, "%s", r.kind == K_CHOICE ? "Cheats not on" : "Off"); return; }
         if (r.id == R_CH_SPEED) { int v = sw_cheat_get(SW_CHEAT_SPEED); snprintf(buf, n, v % 10 ? "%.1fx" : "%.0fx", v / 10.0); return; }
         if (r.id == R_CH_GRAV) { snprintf(buf, n, "%d%%", sw_cheat_get(SW_CHEAT_GRAVITY) * 10); return; }
+        if (r.id == R_CH_SPOT) { snprintf(buf, n, "Spot %d%s", g_ch_spot + 1, sw_cheat_spot_saved(g_ch_spot) ? "" : " (empty)"); return; }
         snprintf(buf, n, "%s", toggled_on(r.id) ? "On" : "Off");
         return;
     }
@@ -786,6 +794,7 @@ static bool toggled_on(int id)
     case R_CH_NOCLIP: return sw_cheat_get(SW_CHEAT_ENABLED) && sw_cheat_get(SW_CHEAT_NOCLIP);
     case R_CH_MOON: return sw_cheat_get(SW_CHEAT_ENABLED) && sw_cheat_get(SW_CHEAT_MOONJUMP);
     case R_CH_NOFALL: return sw_cheat_get(SW_CHEAT_ENABLED) && sw_cheat_get(SW_CHEAT_NOFALL);
+    case R_CH_GOD: return sw_cheat_get(SW_CHEAT_ENABLED) && sw_cheat_get(SW_CHEAT_GOD);
     case R_FULLSCREEN: return sw_menu_fullscreen_state() != 0;
     case R_SOUND: return sw_audio_volume() > 0;
     default: return false;
@@ -793,7 +802,7 @@ static bool toggled_on(int id)
 }
 static void change(const Row &r, int dir)       // left / right
 {
-    if (r.id >= R_CH_ON && r.id <= R_CH_NOFALL) {             // the Cheats tab: nothing until they are enabled
+    if (r.id >= R_CH_ON && r.id <= R_CH_SPOT) {               // the Cheats tab: nothing until they are enabled
         if (!sw_cheat_available()) return;
         bool en = sw_cheat_get(SW_CHEAT_ENABLED) != 0;
         if (r.id == R_CH_ON) {
@@ -811,7 +820,9 @@ static void change(const Row &r, int dir)       // left / right
             sw_cheat_set(r.id == R_CH_SPEED ? SW_CHEAT_SPEED : SW_CHEAT_GRAVITY, v[k]);
             return;
         }
-        int key = r.id == R_CH_FLY ? SW_CHEAT_FLY : r.id == R_CH_NOCLIP ? SW_CHEAT_NOCLIP : r.id == R_CH_MOON ? SW_CHEAT_MOONJUMP : SW_CHEAT_NOFALL;
+        if (r.id == R_CH_SPOT) { g_ch_spot = (g_ch_spot + (dir < 0 ? 2 : 1)) % 3; return; }
+        int key = r.id == R_CH_FLY ? SW_CHEAT_FLY : r.id == R_CH_NOCLIP ? SW_CHEAT_NOCLIP : r.id == R_CH_MOON ? SW_CHEAT_MOONJUMP :
+                  r.id == R_CH_GOD ? SW_CHEAT_GOD : SW_CHEAT_NOFALL;
         sw_cheat_set(key, !sw_cheat_get(key));
         return;
     }
@@ -1031,8 +1042,14 @@ static void activate(const Row &r)
         if (r.id == R_KB_RESET) { sw_keys_reset_all(); sw_keys_save(); }
         else { sw_pad_reset(sw_pad_layout_now()); sw_pad_save(); }
         break;
+    case R_CH_SPOT_SAVE: case R_CH_SPOT_GO: case R_CH_UNSTUCK:   // done in the game's next frame (the menu closes)
+        if (!sw_cheat_available() || !sw_cheat_get(SW_CHEAT_ENABLED)) break;
+        sw_cheat_do(r.id == R_CH_SPOT_SAVE ? SW_CHEAT_SAVE_SPOT : r.id == R_CH_SPOT_GO ? SW_CHEAT_GO_SPOT : SW_CHEAT_UNSTUCK, g_ch_spot);
+        sw_menu_overlay_set(0);
+        break;
     case R_CH_OFF:
         sw_cheat_set(SW_CHEAT_FLY, 0); sw_cheat_set(SW_CHEAT_NOCLIP, 0); sw_cheat_set(SW_CHEAT_MOONJUMP, 0);
+        sw_cheat_set(SW_CHEAT_GOD, 0);
         sw_cheat_set(SW_CHEAT_NOFALL, 0); sw_cheat_set(SW_CHEAT_SPEED, 10); sw_cheat_set(SW_CHEAT_GRAVITY, 10);
         sw_cheat_set(SW_CHEAT_ENABLED, 0);
         break;
