@@ -512,7 +512,7 @@ enum {
     R_FPS, R_FRAMEGEN, R_DRAWDIST, R_DETAILDIST, R_NPCDIST, R_RES, R_DLAA, R_UPSCALE, R_SHARP, R_COLORS, R_SHADOW, R_ANISO, R_PRESENT, R_COUNTER, R_FULLSCREEN, R_VOLUME, R_SOUND, R_CONTINUE, R_MODS, R_SHOT, R_QUIT,
     R_PRESET, R_RESET, R_SPEED, R_I_CAM, R_I_CPU, R_I_GPU,
     R_I_MENU, R_I_FPS, R_I_PERF, R_I_MODS, R_I_FULL, R_KEYS, R_PAD,
-    R_M_CAM, R_M_SENS, R_M_INV, R_KB_RESET, R_I_PADKIND, R_PAD_DZ, R_PAD_SWAP, R_PAD_ILY, R_PAD_IRY, R_PAD_RESET, R_PAD_RUMBLE,
+    R_M_CAM, R_M_SENS, R_M_INV, R_KB_RESET, R_I_PADKIND, R_PAD_DZ, R_PAD_SWAP, R_PAD_ILY, R_PAD_IRY, R_PAD_RESET, R_PAD_RUMBLE, R_PAD_MOTION,
     R_PROF, R_PROF_SAVE, R_PROF_NEW, R_PROF_DEL,
     R_CH_ON, R_CH_FLY, R_CH_NOCLIP, R_CH_MOON, R_CH_SPEED, R_CH_GRAV, R_CH_NOFALL, R_CH_GOD, R_CH_SPOT,
     R_CH_SPOT_SAVE, R_CH_SPOT_GO, R_CH_UNSTUCK, R_CH_OFF,
@@ -606,6 +606,7 @@ static void control_rows(void)
         p[n++] = {K_BIND, sw_pad_action_label(b), "A: press the controller button for it (it leaves any other Switch button it was on).  X: clear.  Esc or 6 seconds: cancel.", R_PB0 + b};
     p[n++] = {K_CHOICE, "Stick dead zone", "How far a stick must move before the game sees it. Higher if the camera or Pokemon drift on their own.", R_PAD_DZ};
     p[n++] = {K_CHOICE, "Rumble", "How strongly the controller vibrates when the game rumbles. Xbox controllers.", R_PAD_RUMBLE};
+    p[n++] = {K_TOGGLE, "Motion aiming", "Aim throws by moving a PlayStation controller (its gyro), as with Joy-Con. Also turn on the game's own motion controls in its Options.", R_PAD_MOTION};
     p[n++] = {K_TOGGLE, "Swap sticks", "The left stick turns the camera, the right stick moves (Xbox controllers).", R_PAD_SWAP};
     p[n++] = {K_TOGGLE, "Invert left stick up / down", "Up on the left stick moves down.", R_PAD_ILY};
     p[n++] = {K_TOGGLE, "Invert right stick up / down", "Up on the right stick looks down.", R_PAD_IRY};
@@ -760,6 +761,9 @@ static void value_text(const Row &r, char *buf, size_t n)
         else snprintf(buf, n, "%s", (r.id == R_M_CAM ? cam : inv) ? "On" : "Off");
         break;
     }
+    case R_PAD_MOTION:
+        snprintf(buf, n, "%s", !sw_motion_enabled() ? "Off" : sw_motion_live() ? "On" : "On (no PlayStation controller)");
+        break;
     case R_PAD_RUMBLE: {
         int st = sw_rumble_strength();
         if (st) snprintf(buf, n, "%d%%", st);
@@ -795,6 +799,7 @@ static bool toggled_on(int id)
     case R_CH_MOON: return sw_cheat_get(SW_CHEAT_ENABLED) && sw_cheat_get(SW_CHEAT_MOONJUMP);
     case R_CH_NOFALL: return sw_cheat_get(SW_CHEAT_ENABLED) && sw_cheat_get(SW_CHEAT_NOFALL);
     case R_CH_GOD: return sw_cheat_get(SW_CHEAT_ENABLED) && sw_cheat_get(SW_CHEAT_GOD);
+    case R_PAD_MOTION: return sw_motion_enabled() != 0;
     case R_FULLSCREEN: return sw_menu_fullscreen_state() != 0;
     case R_SOUND: return sw_audio_volume() > 0;
     default: return false;
@@ -894,6 +899,7 @@ static void change(const Row &r, int dir)       // left / right
         if (g_prof_n) g_prof_sel = (g_prof_sel + (dir < 0 ? g_prof_n - 1 : 1)) % g_prof_n;
         g_reset_armed = 0;
         return;
+    case R_PAD_MOTION: sw_motion_set_enabled(!sw_motion_enabled()); return;
     case R_PAD_RUMBLE:                                         // off, 25 % .. 100 % in steps of 25
         sw_rumble_set_strength(((sw_rumble_strength() / 25 + (dir < 0 ? 4 : 1)) % 5) * 25);
         return;
