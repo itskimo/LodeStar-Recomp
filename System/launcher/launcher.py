@@ -43,6 +43,7 @@ import pc_check  # noqa: E402
 import build_window  # noqa: E402
 import updater  # noqa: E402
 import mods_ui  # noqa: E402
+import news  # noqa: E402
 import shader_prep  # noqa: E402
 import ui_kit as ui  # noqa: E402
 
@@ -1114,6 +1115,7 @@ class LauncherApp:
         self.root.after(100, self.poll_output)
         self.root.after(33, self._animate)
         self.root.after(800, self._after_update)                 # an update just applied: its rebuild
+        self.root.after(1000, self._news_at_start)               # after an update: what's new, once
         self.root.after(1200, self._run_pc_check)                # build tools, for the Easy Build checklist
         if self.settings.get("check_updates", True):
             self.root.after(1500, self._check_update)             # every start, in the background
@@ -1658,6 +1660,96 @@ class LauncherApp:
         self._label(panel, self.opts_var, size=9, muted=True, bg=c["bg"]).pack(anchor="w", pady=(P["md"], 0))
         self._paint_stages()
         self._describe_options()
+        self._build_news_card(panel)                   # last: on a small window it is what gives way
+
+    # -- what's new (news.py: CHANGELOG.md) ------------------------------------
+    def _build_news_card(self, panel: tk.Frame) -> None:
+        """A short card: the installed version's first change, and "All changes"."""
+        c, P = COLORS, ui.SPACE
+        secs = news.load(self.root_dir)
+        ver = updater.current_version(self.root_dir)
+        sec = news.of_version(secs, ver) or (secs[0] if secs else None)
+        if not sec:
+            return
+        card = ui.Card(panel, bg=c["bg"])
+        card.pack(fill="x", pady=(P["md"], 0))
+        b = card.body
+        row = tk.Frame(b, bg=c["card"])
+        row.pack(fill="x")
+        left = tk.Frame(row, bg=c["card"])
+        left.pack(side="left", fill="x", expand=True)
+        when = f"  ·  {sec['date']}" if sec["date"] else ""
+        tk.Label(left, text=f"What's new in {sec['version']}{when}", font=ui.F(13, 600), bg=c["card"],
+                 fg=c["text"], anchor="w").pack(anchor="w")
+        lines = [news.plain(t) for k, t in news.items(sec["body"]) if k == "item"][:1]
+        for t in lines:
+            t = t if len(t) <= 130 else t[:127].rstrip() + "…"
+            self._label(left, text="•  " + t, size=9, muted=True).pack(anchor="w", pady=(2, 0))
+        ui.PillButton(row, "All changes", lambda: self.on_news(), kind="secondary", size="sm",
+                      bg=c["card"]).pack(side="right", anchor="n")
+
+    def _news_at_start(self) -> None:
+        """After an update: the news since the version last seen, once.  First start: only remembered."""
+        ver = updater.current_version(self.root_dir)
+        seen = self.settings.get("news_seen")
+        if seen == ver:
+            return
+        new = news.unseen(news.load(self.root_dir), ver, seen)
+        self.settings["news_seen"] = ver
+        _save_settings(self.settings)
+        if new:
+            self.on_news(new, title=f"LodeStar {ver} is here")
+
+    def on_news(self, secs: list[dict] | None = None, title: str = "What's new") -> None:
+        """A window with the changes: secs (default: every release in CHANGELOG.md), newest first."""
+        c, P = COLORS, ui.SPACE
+        secs = secs if secs is not None else news.load(self.root_dir)
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.configure(bg=c["card"])
+        win.transient(self.root)
+        win.geometry("760x620")
+        win.minsize(520, 360)
+        outer = tk.Frame(win, bg=c["card"], padx=18, pady=14)
+        outer.pack(fill="both", expand=True)
+        tk.Label(outer, text=title, font=ui.F(18, 700), bg=c["card"], fg=c["text"], anchor="w").pack(anchor="w")
+        foot = tk.Frame(outer, bg=c["card"])
+        foot.pack(side="bottom", fill="x", pady=(P["md"], 0))
+        if len(secs) < len(news.load(self.root_dir)):
+            ui.PillButton(foot, "Every release", lambda: (win.destroy(), self.on_news()), kind="secondary",
+                          size="sm", bg=c["card"]).pack(side="left")
+        ui.PillButton(foot, "Close", win.destroy, kind="primary", size="sm", bg=c["card"]).pack(side="right")
+        box = tk.Frame(outer, bg=c["card"])
+        box.pack(fill="both", expand=True, pady=(P["sm"], 0))
+        txt = tk.Text(box, wrap="word", bd=0, highlightthickness=0, bg=c["card"], fg=c["text"], font=ui.F(10),
+                      padx=4, pady=4, cursor="arrow", spacing1=2, spacing3=2)
+        sb = ttk.Scrollbar(box, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        txt.pack(side="left", fill="both", expand=True)
+        txt.tag_configure("ver", font=ui.F(14, 700), spacing1=14, spacing3=4)
+        txt.tag_configure("date", font=ui.F(9), foreground=c["muted"])
+        txt.tag_configure("head", font=ui.F(10, 700), spacing1=8)
+        txt.tag_configure("item", lmargin1=8, lmargin2=26)
+        txt.tag_configure("text", foreground=c["muted"])
+        txt.tag_configure("first", spacing1=2)
+        for i, sec in enumerate(secs):
+            txt.insert("end", sec["version"], ("ver", "first") if i == 0 else "ver")
+            if sec["date"]:
+                txt.insert("end", "   " + sec["date"], ("ver", "date"))
+            txt.insert("end", "\n")
+            for kind, t in news.items(sec["body"]):
+                t = news.plain(t)
+                if kind == "item":
+                    txt.insert("end", "•   " + t + "\n", "item")
+                else:
+                    txt.insert("end", t + "\n", kind)
+        if not secs:
+            txt.insert("end", "CHANGELOG.md was not found.", "text")
+        txt.configure(state="disabled")
+        txt.bind("<MouseWheel>", lambda e: (txt.yview_scroll(int(-e.delta / 120), "units"), "break")[1])
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.focus_set()
 
     def _build_build(self, panel: tk.Frame) -> None:
         """The Build tab: Easy (one button that does whatever is missing) and Advanced (every step by hand)."""
