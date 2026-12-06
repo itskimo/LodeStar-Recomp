@@ -965,10 +965,9 @@ static void rumble_out(void)
  * back it is read again.  Whenever the controller in use changes (also with DEVICE=any), its profile is applied
  * (not saved: the files keep your choice), or, back on the first controller, the layout it had; a message shows it. */
 static struct { char dev[32], name[64]; } g_assoc[24];
-static int g_assoc_n = -1;
-static void assoc_load(void)
+static int g_assoc_n;
+static void assoc_load(void)   /* read each time: the launcher may change it while the game runs (it is small) */
 {
-    if (g_assoc_n >= 0) return;
     g_assoc_n = 0;
     char path[1024];
     sw_settings_path("controller_auto.json", path, sizeof path);

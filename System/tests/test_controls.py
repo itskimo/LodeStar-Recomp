@@ -149,3 +149,23 @@ def test_assign_moves_input():
     assert controls.layout_conflicts(lay) == {}
     assert controls.assign_input(lay, "HOME", "B11") == ["MINUS"]       # moved, not doubled
     assert lay["HOME"] == ["B11"] and lay["MINUS"] == []
+
+
+def test_auto_profiles(tmp_path):
+    assert controls.load_auto(tmp_path) == {}
+    controls.save_auto(tmp_path, {"x0": "Xbox", "j:054c:0ce6": "PS5", "any": "nope", "x1": ""})
+    auto = controls.load_auto(tmp_path)
+    assert auto == {"x0": "Xbox", "j:054C:0CE6": "PS5"}          # normalized, "any" and empty dropped
+    assert controls.auto_profile_for(auto, "x0") == "Xbox"
+    assert controls.auto_profile_for(auto, "x1") == ""
+    assert controls.auto_profile_for(auto, "j:054C:0CE6:2") == "PS5"   # a second pad of the same model
+    assert controls.auto_profile_for(auto, "j:057E:2009") == ""
+    (tmp_path / controls.AUTO_FILE).write_text("[1, 2]", encoding="utf-8")
+    assert controls.load_auto(tmp_path) == {}
+
+
+def test_auto_profiles_file_matches_runtime():
+    # the runtime (src/sw_input.c) reads the same file by this name, with no escapes in names
+    src = (ROOT / "Engine" / "Runtime" / "src" / "sw_input.c").read_text(encoding="utf-8")
+    assert f'"{controls.AUTO_FILE}"' in src
+    assert not set('"\\') - controls._BAD

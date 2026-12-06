@@ -347,6 +347,45 @@ def save_pad(path: Path, pad: dict) -> None:
     path.write_text(json.dumps(normalize_pad(pad), indent=1), encoding="utf-8")
 
 
+# Automatic profiles: Settings/controller_auto.json {"x0": "Profile 1", "j:054C:0CE6": "PS5"}.  The game applies a
+# controller's profile whenever that controller becomes the one in use (src/sw_input.c, also written there: the
+# profile last loaded or saved in the game menu while it was in use).  A HID controller's entry without ":n" counts
+# for every controller of that model.
+AUTO_FILE = "controller_auto.json"
+
+
+def load_auto(config_dir: Path) -> dict[str, str]:
+    try:
+        d = json.loads((Path(config_dir) / AUTO_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(d, dict):
+        return {}
+    return {normalize_device(k): v for k, v in d.items()
+            if isinstance(v, str) and profile_name_ok(v) and normalize_device(k) != "any"}
+
+
+def save_auto(config_dir: Path, auto: dict[str, str]) -> None:
+    path = Path(config_dir) / AUTO_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({k: v for k, v in auto.items() if v}, indent=1, ensure_ascii=False) + "\n",
+                   encoding="utf-8")
+    tmp.replace(path)
+
+
+def auto_profile_for(auto: dict[str, str], dev: str) -> str:
+    """The profile the game applies for that controller: its own entry, else its model's (HID)."""
+    if dev in auto:
+        return auto[dev]
+    if dev.startswith("j:"):
+        model = dev[:11]
+        for k, v in auto.items():
+            if k[:11] == model:
+                return v
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # XInput from the launcher (Windows): which slots are connected, and what is
 # pressed, for "press a button on your controller".

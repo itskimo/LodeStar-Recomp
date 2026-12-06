@@ -56,8 +56,8 @@ class ControlsWindow:
         ui_kit.window_icon(w, "controls")
         w.configure(bg=colors["card"])
         w.transient(root)
-        w.geometry("1100x780")
-        w.minsize(1040, 720)
+        w.geometry("1100x830")
+        w.minsize(1040, 770)
         nb = ttk.Notebook(w)
         nb.pack(fill="both", expand=True, padx=8, pady=8)
         kb = ttk.Frame(nb, style="Card.TFrame", padding=12)
@@ -287,6 +287,22 @@ class ControlsWindow:
         for text, cmd in (("Load", self._p_load), ("Save as...", self._p_save_as), ("Delete", self._p_delete)):
             ttk.Button(prof, text=text, command=cmd).pack(side="left", padx=(0, 3))
 
+        # --- automatic profiles: the profile the game switches to when that controller is the one in use
+        auto = self._group(f, "Automatic profile (the game switches to it when you play with that controller)")
+        auto.outer.pack(fill="x", pady=(8, 0))
+        self.a_dev = tk.StringVar()
+        self.a_dev_box = ttk.Combobox(auto, textvariable=self.a_dev, state="readonly", width=40,
+                                      postcommand=self._a_devices)
+        self.a_dev_box.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.a_dev_box.bind("<<ComboboxSelected>>", lambda _e: self._a_show())
+        ttk.Label(auto, text="uses", style="Card.TLabel").pack(side="left", padx=(2, 6))
+        self.a_prof = tk.StringVar()
+        self.a_prof_box = ttk.Combobox(auto, textvariable=self.a_prof, state="readonly", width=24)
+        self.a_prof_box.pack(side="left", padx=(0, 4))
+        self.a_prof_box.bind("<<ComboboxSelected>>", lambda _e: self._a_set())
+        self.a_info = tk.StringVar(value="")
+        ttk.Label(auto, textvariable=self.a_info, style="Muted.TLabel", width=34).pack(side="left", padx=(6, 0))
+
         # --- body: left groups | middle (top row, controller, bottom row) | right groups
         body = tk.Frame(f, bg=c["card"])
         body.pack(fill="both", expand=True, pady=(8, 0))
@@ -356,6 +372,7 @@ class ControlsWindow:
         self._p_draw_pad()
         self._p_devices(rescan=False)
         self._p_profiles()
+        self._a_devices()
         self._p_refresh()
         self._poll_job = self.win.after(40, self._p_poll)
 
@@ -620,6 +637,66 @@ class ControlsWindow:
         self.p_dev_box.configure(values=self.p_dev_labels)
         self.p_dev.set(self.p_dev_labels[self.p_dev_ids.index(cur)])
 
+    _NONE = "(keep the layout in use)"
+
+    def _a_devices(self) -> None:
+        """The automatic-profile list: connected controllers, and those that already have a profile."""
+        auto = controls.load_auto(self.cfg)
+        devs = [(d, lab) for d, lab in controls.list_devices(self._hid) if d != "any"]
+        for d in auto:
+            if d not in [x for x, _ in devs]:
+                devs.append((d, f"{_device_text(d)}  (not connected)"))
+        self.a_ids = [d for d, _ in devs]
+        self.a_labels = [lab for _, lab in devs]
+        self.a_dev_box.configure(values=self.a_labels)
+        self.a_prof_box.configure(values=[self._NONE] + controls.list_profiles(self.profiles_dir))
+        if not devs:
+            self.a_dev.set("")
+            self.a_prof.set("")
+            self.a_info.set("Connect a controller to give it a profile.")
+            return
+        if self.a_dev.get() not in self.a_labels:
+            cur = self.pad["device"]
+            self.a_dev.set(self.a_labels[self.a_ids.index(cur)] if cur in self.a_ids else self.a_labels[0])
+        self._a_show()
+
+    def _a_selected(self) -> str | None:
+        lab = self.a_dev.get()
+        return self.a_ids[self.a_labels.index(lab)] if lab in self.a_labels else None
+
+    def _a_show(self) -> None:
+        dev = self._a_selected()
+        if not dev:
+            return
+        auto = controls.load_auto(self.cfg)
+        name = controls.auto_profile_for(auto, dev)
+        if name and not (self.profiles_dir / f"{name}.json").exists():
+            self.a_info.set(f"Profile '{name}' no longer exists.")
+        elif name and dev not in auto:
+            self.a_info.set("Set for every controller of this model.")
+        else:
+            self.a_info.set("")
+        self.a_prof.set(name or self._NONE)
+
+    def _a_set(self) -> None:
+        dev = self._a_selected()
+        if not dev:
+            return
+        auto = controls.load_auto(self.cfg)
+        name = self.a_prof.get()
+        if name == self._NONE:
+            auto.pop(dev, None)
+            if dev.startswith("j:"):                       # the model's entry too, so nothing is applied
+                for k in [k for k in auto if k[:11] == dev[:11]]:
+                    auto.pop(k)
+            msg = f"{_device_text(dev)}: no automatic profile."
+        else:
+            auto[dev] = name
+            msg = f"{_device_text(dev)} now uses profile '{name}' when you play with it."
+        controls.save_auto(self.cfg, auto)
+        self._a_show()
+        self.p_status.set(msg)
+
     def _p_set_device(self) -> None:
         i = self.p_dev_labels.index(self.p_dev.get()) if self.p_dev.get() in self.p_dev_labels else 0
         self.pad["device"] = self.p_dev_ids[i]
@@ -681,6 +758,7 @@ class ControlsWindow:
             return
         controls.save_pad(path, self.pad)
         self._p_profiles(select=name)
+        self._a_devices()
         self.p_status.set(f"Saved profile '{name}'.")
 
     def _p_delete(self) -> None:
@@ -696,6 +774,10 @@ class ControlsWindow:
             return
         self.p_prof.set("")
         self._p_profiles()
+        auto = controls.load_auto(self.cfg)
+        if name in auto.values():
+            controls.save_auto(self.cfg, {k: v for k, v in auto.items() if v != name})
+        self._a_devices()
         self.p_status.set(f"Deleted profile '{name}' (the active layout is unchanged).")
 
     def _p_default(self) -> None:
