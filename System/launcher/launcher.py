@@ -2463,6 +2463,9 @@ class LauncherApp:
                 cur_var.set(f"The game's save: last written {fmt(g_t).replace('  ', ' ')}"
                             + (f"  ·  loaded from “{act_name}”" if act_name else
                                "  ·  not in My saves yet (Save Current or New Save keeps it there)"))
+            elif act_name:
+                cur_var.set(f"In use: “{act_name}” - a new game, not saved yet. Play starts the game from the "
+                            "beginning; it is kept here once the game has saved.")
             else:
                 cur_var.set("The game has no save yet. Pick one below and press Use this save, or play until "
                             "the first autosave.")
@@ -2484,9 +2487,10 @@ class LauncherApp:
                           values=(fmt(t), f"{size / 1024:,.0f} KB" if size else "-"),
                           tags=("active",) if active else ())
 
-            gid = group("game", "Game save (in use)", 1 if g_size else 0)
-            if g_size:
-                add(gid, "game", {"kind": "game", "name": act_name or "Current game save", "path": game_dir},
+            gid = group("game", "Game save (in use)", 1 if g_size or act_name else 0)
+            if g_size or act_name:                  # a new game not saved yet: its name, nothing written
+                add(gid, "game", {"kind": "game", "name": (act_name or "Current game save")
+                                  + ("" if g_size else "  (new game, not saved yet)"), "path": game_dir},
                     g_t, g_size, active=True)
             gid = group("lib", "My saves", len(slots))
             for s in slots:

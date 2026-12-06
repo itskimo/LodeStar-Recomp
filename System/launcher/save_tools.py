@@ -389,6 +389,8 @@ def _clear_game_save(work_dir: Path) -> Path | None:
     """Empty the game's save folder (backed up first; the folder itself is moved aside, never deleted)."""
     old = backup(work_dir, "before_new_game")
     dst = save_dir(work_dir)
+    if dst.exists() and not list_files(dst):
+        return old                              # already empty: nothing to move aside
     if dst.exists():
         trash = work_dir / "out" / f"_trash_save_{_stamp()}"
         n = 1
