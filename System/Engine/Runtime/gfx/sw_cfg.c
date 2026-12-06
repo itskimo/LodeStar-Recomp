@@ -69,8 +69,11 @@ static const CfgMeta metas[] = {
     /* [port] split the replay's command buffers finer (original 64 draws / 1000 us): the game waits for the GPU once a
      * frame for everything it just submitted, so an earlier GPU start shortens that wait (city 1.6 -> 1.1 ms a frame).
      * 2026-12-05, RTX 5070, multi-core: city 118.6 -> 130 fps, village 171 -> 179, village at default settings
-     * 187 -> 208; 8 draws / no time limit was slower again (121.6: the splits cost the render thread more) */
-    {"PUSH_SKIP", "1", "0|1", RESTART}, {"SPLIT_DRAWS", "16", "0..1000", RESTART},
+     * 187 -> 208; 8 draws / no time limit was slower again (121.6: the splits cost the render thread more).
+     * 2026-12-06: 64 draws (with 250 us) again: in the wild (the user's save at a Fieldlands camp, camera turning, the
+     * render thread the limit) 126 -> 130.5 fps in three runs each, the city route 123.5 -> 125.9; the village route
+     * was too noisy to tell (16: 180 / 196, 64: 188 / 185).  The city gain of 2026-12-05 came from the 250 us. */
+    {"PUSH_SKIP", "1", "0|1", RESTART}, {"SPLIT_DRAWS", "64", "0..1000", RESTART},
     {"SPLIT_US", "250", "0..20000", RESTART},
     {"VK_VALIDATION", "0", "0|1", RESTART}, {"VK_DYN_VERTEX", "", "0|1", RESTART},
     {"VK_DYN_A2C", "", "0|1", RESTART}, {"VK_SUBGROUP_PIN", "1", "0|1", RESTART},
