@@ -244,6 +244,29 @@ int sw_menu_fps_counter(void)
 int sw_menu_overlay_open(void) { return (int)g_ovl; }
 uint64_t sw_menu_pad_raw(void) { return (uint64_t)g_raw; }
 uint64_t sw_menu_pad_age_ms(void) { return GetTickCount64() - (uint64_t)g_raw_at; }
+static SRWLOCK g_toast_lock = SRWLOCK_INIT;
+static char g_toast[160];
+static ULONGLONG g_toast_at;
+void sw_menu_toast(const char *msg)
+{
+    AcquireSRWLockExclusive(&g_toast_lock);
+    snprintf(g_toast, sizeof g_toast, "%s", msg ? msg : "");
+    g_toast_at = GetTickCount64();
+    ReleaseSRWLockExclusive(&g_toast_lock);
+}
+int sw_menu_toast_get(char *out, int n, int *age_ms)
+{
+    int on = 0;
+    AcquireSRWLockShared(&g_toast_lock);
+    ULONGLONG age = GetTickCount64() - g_toast_at;
+    if (g_toast[0] && age < 3000) {
+        snprintf(out, (size_t)n, "%s", g_toast);
+        if (age_ms) *age_ms = (int)age;
+        on = 1;
+    }
+    ReleaseSRWLockShared(&g_toast_lock);
+    return on;
+}
 void sw_menu_overlay_set(int open)
 {
     /* called with g_lock held (sw_menu_filter) or not (overlay, present thread): only atomics here, and the

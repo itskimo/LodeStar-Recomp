@@ -21,6 +21,7 @@ void sw_input_init(void)
 #if defined(_WIN32)
 #include <windows.h>
 #include <mmsystem.h>
+#include "sw_menu.h"
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "advapi32.lib")
 
@@ -44,6 +45,18 @@ typedef DWORD(WINAPI *SwXInputGetStateFn)(DWORD, SwXinputState *);
 static SwXInputGetStateFn g_xinput_get_state;
 static int g_xinput_tried;
 
+/* SW_PAD_SIM=x0:0-10,x1:5-60 (tests): fake Xbox pads, slot:seconds present (from the first poll), no input */
+static struct { int slot, from, to; } g_sim[8];
+static int g_sim_n;
+static ULONGLONG g_sim_t0;
+static DWORD WINAPI sim_get_state(DWORD slot, SwXinputState *st)
+{
+    int t = (int)((GetTickCount64() - g_sim_t0) / 1000);
+    memset(st, 0, sizeof *st);
+    for (int i = 0; i < g_sim_n; i++)
+        if (g_sim[i].slot == (int)slot && t >= g_sim[i].from && t < g_sim[i].to) return 0;
+    return 1167;   /* ERROR_DEVICE_NOT_CONNECTED */
+}
 static void load_xinput(void)
 {
     static const char *dlls[] = {"xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"};
@@ -51,6 +64,20 @@ static void load_xinput(void)
     HMODULE mod;
     if (g_xinput_tried) return;
     g_xinput_tried = 1;
+    const char *sim = getenv("SW_PAD_SIM");
+    if (sim && *sim) {
+        for (const char *q = sim; *q && g_sim_n < 8;) {
+            int sl, a, z;
+            if (sscanf(q, "x%d:%d-%d", &sl, &a, &z) == 3) { g_sim[g_sim_n].slot = sl; g_sim[g_sim_n].from = a; g_sim[g_sim_n].to = z; g_sim_n++; }
+            q = strchr(q, ',');
+            if (!q) break;
+            q++;
+        }
+        g_sim_t0 = GetTickCount64();
+        g_xinput_get_state = sim_get_state;
+        fprintf(stderr, "[input] SW_PAD_SIM: %d simulated Xbox controller(s)\n", g_sim_n);
+        return;
+    }
     for (i = 0; i < sizeof(dlls) / sizeof(dlls[0]); i++) {
         mod = LoadLibraryA(dlls[i]);
         if (!mod) continue;
@@ -142,7 +169,12 @@ static volatile ULONGLONG g_raw_x_at, g_raw_g_at;
 static volatile int g_raw_vid;
 
 enum { DEV_ANY, DEV_XINPUT, DEV_JOY_ID, DEV_JOY_VIDPID };
-static int g_dev_kind = DEV_ANY, g_dev_slot, g_dev_vid, g_dev_pid, g_dev_nth;
+static int g_dev_kind = DEV_ANY, g_dev_slot, g_dev_vid, g_dev_pid, g_dev_nth;   /* the controller read now */
+static int g_cfg_kind = DEV_ANY, g_cfg_slot, g_cfg_vid, g_cfg_pid, g_cfg_nth;   /* the one the file chose */
+static volatile LONG g_pick_gen;            /* bumped when the controller to read changes */
+static char g_use[32], g_use_label[64];     /* the controller read at the last poll: x0, j:054C:0CE6[:n]; its name */
+static int g_cfg_last_id = -1;              /* the HID id the chosen controller had (for "nearest") */
+static void auto_reset(void);
 static int g_pm_swap, g_pm_inv_ly, g_pm_inv_ry, g_pm_dead;
 
 static void parse_list(char *val, signed char out[4], int generic)
@@ -236,6 +268,8 @@ static void padmap_load(void)
             if (!strcmp(name, sb_names[b])) { parse_list(val, generic ? g_gm[b] : g_pm[b], generic); break; }
     }
     fclose(f);
+    g_cfg_kind = g_dev_kind; g_cfg_slot = g_dev_slot; g_cfg_vid = g_dev_vid; g_cfg_pid = g_dev_pid; g_cfg_nth = g_dev_nth;
+    auto_reset();
     fprintf(stderr, "[input] controller mapping %sfrom %s (device kind %d)\n", reload ? "reloaded " : "", path,
             g_dev_kind);
 }
@@ -345,20 +379,21 @@ static void joy_start(void)
     if (h) CloseHandle(h);
 }
 
-/* the winmm id to read, or -1 */
-static int joy_pick(void)
+/* the winmm id of that controller, or -1 (g_joy_lock held) */
+static int joy_find(int kind, int slot, int vid, int pid, int nth_want)
 {
-    if (g_dev_kind == DEV_JOY_ID) return g_joy[g_dev_slot].present && !g_joy_lost[g_dev_slot] ? g_dev_slot : -1;
+    if (kind == DEV_JOY_ID) return g_joy[slot & 15].present && !g_joy_lost[slot & 15] ? slot & 15 : -1;
     int nth = 0;
     for (int id = 0; id < 16; id++) {
         const JoyInfo *j = &g_joy[id];
         if (!j->present || g_joy_lost[id]) continue;
-        if (g_dev_kind == DEV_JOY_VIDPID) {
-            if (j->vid == g_dev_vid && j->pid == g_dev_pid && nth++ == g_dev_nth) return id;
+        if (kind == DEV_JOY_VIDPID) {
+            if (j->vid == vid && j->pid == pid && nth++ == nth_want) return id;
         } else if (!j->xinput) return id;   /* any: the first non-Xbox HID pad */
     }
     return -1;
 }
+static int joy_pick(void) { return joy_find(g_dev_kind, g_dev_slot, g_dev_vid, g_dev_pid, g_dev_nth); }
 
 static SHORT joy_axis(const JoyInfo *j, int a, DWORD raw)
 {
@@ -418,18 +453,23 @@ static int poll_xinput(SwPadState *out, int any)
     DWORD rc = 1;
     if (!g_xinput_get_state) return 0;
     memset(&state, 0, sizeof(state));
+    static DWORD slot;
+    DWORD used = any ? slot : (DWORD)g_dev_slot;
     if (!any) rc = g_xinput_get_state((DWORD)g_dev_slot, &state);
     else {
         /* any: the first connected slot; re-probe the others only now and then
          * (XInputGetState on an empty slot is slow) */
-        static DWORD slot; static unsigned miss;
+        static unsigned miss;
         rc = g_xinput_get_state(slot, &state);
         if (rc != 0 && (++miss & 63) == 1)
             for (DWORD i = 0; i < 4; i++)
                 if (i != slot && g_xinput_get_state(i, &state) == 0) { slot = i; rc = 0; break; }
+        used = slot;
     }
     if (rc != 0) return 0; /* ERROR_SUCCESS == 0; not connected otherwise */
     out->connected = 1;
+    snprintf(g_use, sizeof g_use, "x%lu", (unsigned long)used);
+    snprintf(g_use_label, sizeof g_use_label, "Xbox controller %lu", (unsigned long)used + 1);
     WORD w = state.Gamepad.wButtons;
     int pressed[PI_COUNT];
     for (int i = 0; i < PI_COUNT; i++) pressed[i] = (w & pi_bits[i]) != 0;
@@ -459,7 +499,9 @@ static int poll_joy(SwPadState *out)
     joy_start();
     AcquireSRWLockShared(&g_joy_lock);     /* held by a publish only for a 16-entry copy */
     if (!g_joy_scanned) { ReleaseSRWLockShared(&g_joy_lock); return 0; }
+    static LONG pick_gen = -1;
     if (gen != g_joy_gen) { gen = g_joy_gen; cur = -1; }   /* new table: pick again */
+    if (pick_gen != g_pick_gen) { pick_gen = g_pick_gen; cur = -1; }   /* another controller chosen */
     if (cur >= 0) {
         ok = joy_read(cur, pressed, ax);
         if (!ok) { g_joy_lost[cur] = 1; cur = -1; }
@@ -474,6 +516,16 @@ static int poll_joy(SwPadState *out)
         for (int i = 0; i < GI_COUNT; i++) if (pressed[i]) r |= 1ull << i;
         g_raw_g = r;
         g_raw_vid = g_joy[cur].vid;
+        {
+            int nth = 0;                                   /* its DEVICE name, as the launcher writes it */
+            for (int id = 0; id < cur; id++)
+                nth += g_joy[id].present && g_joy[id].vid == g_joy[cur].vid && g_joy[id].pid == g_joy[cur].pid;
+            if (nth) snprintf(g_use, sizeof g_use, "j:%04X:%04X:%d", g_joy[cur].vid, g_joy[cur].pid, nth);
+            else snprintf(g_use, sizeof g_use, "j:%04X:%04X", g_joy[cur].vid, g_joy[cur].pid);
+            snprintf(g_use_label, sizeof g_use_label, "%s", g_joy[cur].name);
+            if (g_cfg_kind == DEV_JOY_ID || g_cfg_kind == DEV_JOY_VIDPID)
+                if (joy_find(g_cfg_kind, g_cfg_slot, g_cfg_vid, g_cfg_pid, g_cfg_nth) == cur) g_cfg_last_id = cur;
+        }
         g_raw_g_at = GetTickCount64();
         for (int b = 0; b < 18; b++)
             for (int k = 0; k < 4; k++)
@@ -711,7 +763,15 @@ static const char *js_str(const char *p, char *out, size_t n)   /* p at '"': the
     out[k] = 0;
     return *p ? p + 1 : p;
 }
+static int profile_apply(const char *name, int save);
+static void assoc_set(const char *dev, const char *name);
 int sw_pad_profile_load(const char *name)
+{
+    if (!profile_apply(name, 1)) return 0;
+    if (g_use[0]) assoc_set(g_use, name);                   /* this controller's profile from now on */
+    return 1;
+}
+static int profile_apply(const char *name, int save)
 {
     wchar_t path[1300];
     if (!prof_path(name, path, 1300)) return 0;
@@ -779,8 +839,8 @@ int sw_pad_profile_load(const char *name)
     }
     memcpy(g_pm, pm, sizeof pm); memcpy(g_gm, gm, sizeof gm); memcpy(g_gax, gax, sizeof gax);
     g_pm_dead = dz; g_pm_swap = swap; g_pm_inv_ly = ily; g_pm_inv_ry = iry;
-    sw_pad_save();                                             /* the active layout now (controller.json) */
-    fprintf(stderr, "[input] controller profile '%s' loaded (game menu)\n", name);
+    if (save) sw_pad_save();                                   /* the active layout now (controller.json) */
+    fprintf(stderr, "[input] controller profile '%s' %s\n", name, save ? "loaded (game menu)" : "applied for the controller in use");
     return 1;
 }
 int sw_pad_profile_save(const char *name)
@@ -798,6 +858,7 @@ int sw_pad_profile_save(const char *name)
     ok &= fclose(f) == 0;
     if (!ok || !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING)) { DeleteFileW(tmp); return 0; }
     fprintf(stderr, "[input] controller profile '%s' saved (game menu)\n", name);
+    if (g_use[0]) assoc_set(g_use, name);
     return 1;
 }
 int sw_pad_profile_delete(const char *name)
@@ -807,12 +868,204 @@ int sw_pad_profile_delete(const char *name)
 }
 #endif
 
+static int poll_kind(SwPadState *out);
+/* ---- the controller in use goes away: the nearest other one takes over, with the profile last used on it ----
+ * Settings/controller_auto.json {"x0": "Profile 1", "j:054C:0CE6": "PS5"}: the profile last loaded or saved (game
+ * menu) while each controller was in use.  When the controller the file chose (DEVICE) stops answering for a second,
+ * the nearest connected one is read instead (same kind first - Xbox / other - then the closest slot); when it comes
+ * back it is read again.  Whenever the controller in use changes (also with DEVICE=any), its profile is applied
+ * (not saved: the files keep your choice), or, back on the first controller, the layout it had; a message shows it. */
+static struct { char dev[32], name[64]; } g_assoc[24];
+static int g_assoc_n = -1;
+static void assoc_load(void)
+{
+    if (g_assoc_n >= 0) return;
+    g_assoc_n = 0;
+    char path[1024];
+    sw_settings_path("controller_auto.json", path, sizeof path);
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    char buf[8192];
+    size_t len = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[len] = 0;
+    const char *q = buf;
+    while ((q = strchr(q, '"')) && g_assoc_n < 24) {
+        char k[32], v[64];
+        q = js_str(q, k, sizeof k);
+        q = js_ws(q);
+        if (*q != '"') continue;
+        q = js_str(q, v, sizeof v);
+        snprintf(g_assoc[g_assoc_n].dev, sizeof g_assoc[0].dev, "%s", k);
+        snprintf(g_assoc[g_assoc_n].name, sizeof g_assoc[0].name, "%s", v);
+        g_assoc_n++;
+    }
+}
+static void assoc_set(const char *dev, const char *name)
+{
+    assoc_load();
+    int i = 0;
+    while (i < g_assoc_n && strcmp(g_assoc[i].dev, dev)) i++;
+    if (i == g_assoc_n) { if (g_assoc_n == 24) i = 23; else g_assoc_n++; }
+    snprintf(g_assoc[i].dev, sizeof g_assoc[0].dev, "%s", dev);
+    snprintf(g_assoc[i].name, sizeof g_assoc[0].name, "%s", name);
+    char js[4096];
+    size_t u = (size_t)snprintf(js, sizeof js, "{");
+    for (int k = 0; k < g_assoc_n && u < sizeof js; k++)
+        u += (size_t)snprintf(js + u, sizeof js - u, "%s\n \"%s\": \"%s\"", k ? "," : "", g_assoc[k].dev, g_assoc[k].name);
+    if (u < sizeof js) snprintf(js + u, sizeof js - u, "\n}\n");
+    char path[1024];
+    sw_settings_path("controller_auto.json", path, sizeof path);
+    pad_write_atomic(path, js);
+}
+static int assoc_get(const char *dev, char *name, size_t n)   /* the controller's, else its model's (any slot) */
+{
+    assoc_load();
+    char model[32];
+    snprintf(model, sizeof model, "%s", dev);
+    if (model[0] == 'j' && strlen(model) > 11) model[11] = 0;     /* j:VVVV:PPPP */
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < g_assoc_n; i++) {
+            const char *d = g_assoc[i].dev;
+            int hit = pass == 0 ? !strcmp(d, dev) : (dev[0] == 'j' && !strncmp(d, model, 11));
+            if (hit) { snprintf(name, n, "%s", g_assoc[i].name); return 1; }
+        }
+    return 0;
+}
+
+static int g_fallback;                       /* reading another controller than the file's */
+static ULONGLONG g_lost_at, g_next_scan, g_next_back;
+static char g_applied[32], g_base_dev[32];   /* the controller whose layout is in use; the first one */
+static struct { signed char pm[18][4], gm[18][4], gax[4]; int dz, swap, ily, iry, ok; } g_base;
+static void auto_reset(void)                 /* the file was (re)read: its choice and layout from now */
+{
+    g_fallback = 0;
+    g_lost_at = 0;
+    g_applied[0] = 0;
+    g_base.ok = 0;
+    InterlockedIncrement(&g_pick_gen);
+}
+static void dev_read(int kind, int slot, int vid, int pid, int nth)
+{
+    g_dev_kind = kind; g_dev_slot = slot; g_dev_vid = vid; g_dev_pid = pid; g_dev_nth = nth;
+    InterlockedIncrement(&g_pick_gen);
+}
+static int xinput_there(int slot)
+{
+    SwXinputState st;
+    return g_xinput_get_state && g_xinput_get_state((DWORD)slot, &st) == 0;
+}
+static int cfg_there(void)
+{
+    if (g_cfg_kind == DEV_XINPUT) return xinput_there(g_cfg_slot);
+    if (!g_joy_scanned) return 0;
+    AcquireSRWLockShared(&g_joy_lock);
+    int id = joy_find(g_cfg_kind, g_cfg_slot, g_cfg_vid, g_cfg_pid, g_cfg_nth);
+    ReleaseSRWLockShared(&g_joy_lock);
+    return id >= 0;
+}
+static int nearest(int *kind, int *slot)     /* same kind first, then the closest slot / id */
+{
+    int cfg_x = g_cfg_kind == DEV_XINPUT, ref = cfg_x ? g_cfg_slot : g_cfg_kind == DEV_JOY_ID ? g_cfg_slot : g_cfg_last_id;
+    if (ref < 0) ref = 0;
+    int bd = 1 << 30;
+    *kind = -1;
+    for (int i = 0; i < 4; i++) {
+        if (cfg_x && i == g_cfg_slot) continue;
+        if (!xinput_there(i)) continue;
+        int d = (cfg_x ? 0 : 100) + abs(i - ref);
+        if (d < bd) { bd = d; *kind = DEV_XINPUT; *slot = i; }
+    }
+    if (g_joy_scanned) {
+        AcquireSRWLockShared(&g_joy_lock);
+        int cfg_id = cfg_x ? -1 : joy_find(g_cfg_kind, g_cfg_slot, g_cfg_vid, g_cfg_pid, g_cfg_nth);
+        for (int id = 0; id < 16; id++) {
+            if (!g_joy[id].present || g_joy[id].xinput || g_joy_lost[id] || id == cfg_id) continue;
+            int d = (cfg_x ? 100 : 0) + abs(id - ref);
+            if (d < bd) { bd = d; *kind = DEV_JOY_ID; *slot = id; }
+        }
+        ReleaseSRWLockShared(&g_joy_lock);
+    }
+    return *kind >= 0;
+}
+static void auto_switch(int connected)
+{
+    if (g_cfg_kind == DEV_ANY) return;       /* any: already the first connected one */
+    ULONGLONG now = GetTickCount64();
+    int k, sl;
+    if (g_fallback && now >= g_next_back) {  /* the chosen controller is back: read it again */
+        g_next_back = now + 1000;
+        if (cfg_there()) {
+            dev_read(g_cfg_kind, g_cfg_slot, g_cfg_vid, g_cfg_pid, g_cfg_nth);
+            g_fallback = 0;
+            g_lost_at = 0;
+            fprintf(stderr, "[input] the chosen controller is back\n");
+            return;
+        }
+    }
+    if (connected) { g_lost_at = 0; return; }
+    if (!g_lost_at) { g_lost_at = now; return; }
+    if (now - g_lost_at < 1000 || now < g_next_scan) return;
+    g_next_scan = now + 1000;
+    if (!nearest(&k, &sl)) return;
+    dev_read(k, sl, 0, 0, 0);
+    g_fallback = 1;
+    g_lost_at = 0;
+    g_next_back = now + 1000;
+    fprintf(stderr, "[input] controller gone: reading the nearest one (%s %d)\n", k == DEV_XINPUT ? "XInput slot" : "HID id", sl);
+}
+static void base_keep(void)
+{
+    memcpy(g_base.pm, g_pm, sizeof g_pm); memcpy(g_base.gm, g_gm, sizeof g_gm); memcpy(g_base.gax, g_gax, sizeof g_gax);
+    g_base.dz = g_pm_dead; g_base.swap = g_pm_swap; g_base.ily = g_pm_inv_ly; g_base.iry = g_pm_inv_ry; g_base.ok = 1;
+}
+static void base_restore(void)
+{
+    memcpy(g_pm, g_base.pm, sizeof g_pm); memcpy(g_gm, g_base.gm, sizeof g_gm); memcpy(g_gax, g_base.gax, sizeof g_gax);
+    g_pm_dead = g_base.dz; g_pm_swap = g_base.swap; g_pm_inv_ly = g_base.ily; g_pm_inv_ry = g_base.iry;
+}
+static void auto_profile(int connected)       /* the controller in use changed: its layout */
+{
+    if (!connected || !g_use[0]) return;
+    if (!g_applied[0]) {                      /* the first one: the files' layout is its own */
+        snprintf(g_applied, sizeof g_applied, "%s", g_use);
+        snprintf(g_base_dev, sizeof g_base_dev, "%s", g_use);
+        return;
+    }
+    if (!strcmp(g_use, g_applied)) return;
+    if (!strcmp(g_applied, g_base_dev)) base_keep();   /* leaving the first controller: its layout kept */
+    snprintf(g_applied, sizeof g_applied, "%s", g_use);
+    char name[64], msg[160];
+    if (assoc_get(g_use, name, sizeof name) && profile_apply(name, 0))
+        snprintf(msg, sizeof msg, "%s - profile \"%s\"", g_use_label, name);
+    else if (!strcmp(g_use, g_base_dev) && g_base.ok) {
+        base_restore();
+        snprintf(msg, sizeof msg, "%s - your layout", g_use_label);
+    } else
+        snprintf(msg, sizeof msg, "%s - controller in use", g_use_label);
+    fprintf(stderr, "[input] %s\n", msg);
+    sw_menu_toast(msg);
+}
+
 int sw_input_poll(SwPadState *out)
 {
     memset(out, 0, sizeof(*out));
 #if defined(_WIN32)
     load_xinput();
     padmap_load();
+    int r = poll_kind(out);
+    auto_switch(r);
+    auto_profile(r);
+    return r;
+#else
+    (void)out;
+    return 0;
+#endif
+}
+
+#if defined(_WIN32)
+static int poll_kind(SwPadState *out)
+{
     switch (g_dev_kind) {
     case DEV_XINPUT: return poll_xinput(out, 0);
     case DEV_JOY_ID:

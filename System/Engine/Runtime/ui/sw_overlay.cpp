@@ -1819,9 +1819,11 @@ extern "C" int ovl_frame(const MenuTarget *t)
     }
     int open = sw_menu_overlay_open();
     int hud = sw_menu_fps_counter() != 0;               // the performance overlay, every mode (sw_perfhud.cpp)
+    char toast[160];
+    int toast_ms = 0, toast_on = sw_menu_toast_get(toast, sizeof toast, &toast_ms);
     g_have = 0;
     if (!open) g_was_open = 0;
-    if (!open && !hud) return 0;                        // closed: nothing to lay out or draw
+    if (!open && !hud && !toast_on) return 0;                        // closed: nothing to lay out or draw
     if (g_failed || !t || !t->width || !t->height) { if (open) sw_menu_overlay_set(0); return 0; }
     if (!g_ctx) {
         ImGui::CreateContext();
@@ -1894,6 +1896,17 @@ extern "C" int ovl_frame(const MenuTarget *t)
         ImFont *body = ImGui::GetFont();
         perfhud_layout((float)t->width, (float)t->height, scale, body, g_font_small ? g_font_small : body,
                        g_font_hud_big ? g_font_hud_big : body, g_font_hud ? g_font_hud : body);
+    }
+    if (toast_on) {                                     // the controller in use changed (sw_input.c)
+        float a = toast_ms < 200 ? toast_ms / 200.0f : toast_ms > 2600 ? (3000 - toast_ms) / 400.0f : 1.0f;
+        ImDrawList *dl = ImGui::GetForegroundDrawList();
+        ImFont *f = ImGui::GetFont();
+        float fs = ImGui::GetFontSize(), pad = 14 * scale;
+        ImVec2 ts = f->CalcTextSizeA(fs, 1e9f, 0, toast);
+        ImVec2 p0((t->width - ts.x) * 0.5f - pad, 40 * scale), p1(p0.x + ts.x + pad * 2, p0.y + ts.y + pad * 1.3f);
+        dl->AddRectFilled(p0, p1, IM_COL32(18, 20, 28, (int)(225 * a)), 10 * scale);
+        dl->AddRect(p0, p1, IM_COL32(120, 160, 255, (int)(200 * a)), 10 * scale, 0, 1.5f * scale);
+        dl->AddText(f, fs, ImVec2(p0.x + pad, p0.y + pad * 0.65f), IM_COL32(235, 238, 245, (int)(255 * a)), toast);
     }
     ImGui::Render();
     g_have = ImGui::GetDrawData()->TotalVtxCount > 0;

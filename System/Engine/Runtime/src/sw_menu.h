@@ -50,6 +50,10 @@ int  sw_menu_overlay_open(void);
 void sw_menu_overlay_set(int open);
 uint64_t sw_menu_pad_raw(void);
 uint64_t sw_menu_pad_age_ms(void);         /* since the last poll */
+/* A short message at the top of the screen for 3 s (the controller in use changed); the overlay draws it, menu
+ * open or not.  sw_menu_toast_get: its text and how long it has shown (ms), 0 when there is none. */
+void sw_menu_toast(const char *msg);
+int  sw_menu_toast_get(char *out, int n, int *age_ms);
 
 /* The overlay's pages: the game menu (Minus+Plus / F1: Graphics, Audio, Controls, Game tabs) and the mods menu
  * (F4, or Game > Mods).  The old bitmap menu above is no longer opened. */
