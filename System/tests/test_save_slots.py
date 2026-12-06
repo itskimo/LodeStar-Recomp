@@ -88,6 +88,39 @@ class SaveSlots(unittest.TestCase):
             st.delete_slot(self.work, 7)
         self.assertTrue((st.slots_dir(self.work) / "slot_7").is_dir())
 
+    def test_new_game_keeps_old_save_and_starts_empty(self):
+        kept, new = st.new_game(self.work, "Fresh")
+        self.assertEqual((kept["path"] / "data" / "main").read_bytes(), b"v1")   # the old save is in My saves
+        self.assertFalse(st.has_save(self.game))                                   # the game starts from nothing
+        self.assertTrue(self.game.is_dir())
+        self.assertEqual(new["name"], "Fresh")
+        self.assertEqual(new["size"], 0)
+        self.assertEqual(st.active_slot(self.work), new["id"])
+        self.assertTrue(any((p / "main").is_file() for p in st.list_backups(self.work)))   # and backed up
+
+    def test_new_game_updates_the_save_it_came_from(self):
+        a = st.new_slot(self.work)                       # in use: Save 1
+        self.play(b"v2")
+        kept, new = st.new_game(self.work)
+        self.assertEqual(kept["id"], a["id"])            # no extra copy: Save 1 itself is updated
+        self.assertEqual((a["path"] / "data" / "main").read_bytes(), b"v2")
+        self.assertEqual(new["name"], "Save 2")
+        self.play(b"new game progress")                  # the new game saves, then the player switches back
+        st.load_slot(self.work, a["id"])
+        self.assertEqual((self.game / "main").read_bytes(), b"v2")
+        self.assertEqual((new["path"] / "data" / "main").read_bytes(), b"new game progress")   # kept, not lost
+        st.load_slot(self.work, new["id"])
+        self.assertEqual((self.game / "main").read_bytes(), b"new game progress")
+
+    def test_new_game_without_any_save_and_using_an_empty_one(self):
+        (self.game / "main").unlink()
+        kept, new = st.new_game(self.work)
+        self.assertIsNone(kept)
+        self.play(b"x")
+        kept2, new2 = st.new_game(self.work)
+        self.assertEqual(kept2["id"], new["id"])         # the first new game got its progress
+        st.load_slot(self.work, new2["id"])              # still empty: the game's folder stays empty
+        self.assertFalse(st.has_save(self.game))
 
 if __name__ == "__main__":
     unittest.main()

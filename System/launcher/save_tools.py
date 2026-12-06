@@ -363,10 +363,72 @@ def save_current(work_dir: Path, slot_id: int) -> Path | None:
     return old
 
 
+def _same_files(a: Path, b: Path) -> bool:
+    fa, fb = list_files(a), list_files(b)
+    if sorted((n, s) for n, s, _t in fa) != sorted((n, s) for n, s, _t in fb):
+        return False
+    return all((a / n).read_bytes() == (b / n).read_bytes() for n, _s, _t in fa)
+
+
+def keep_game_save(work_dir: Path) -> dict | None:
+    """The game's save goes into My saves before it is replaced: into the save it was loaded from (updated, its
+    previous copy to save_backups) or, if it came from nowhere in the library, a new "Save N".  None: no game save."""
+    game = save_dir(work_dir)
+    if not has_save(game):
+        return None
+    act = active_slot(work_dir)
+    if act is not None:
+        p = _checked_slot(work_dir, act)
+        if not _same_files(game, p / "data"):
+            save_current(work_dir, act)
+        return next(s for s in list_slots(work_dir) if s["id"] == act)
+    return new_slot(work_dir, activate=False)
+
+
+def _clear_game_save(work_dir: Path) -> Path | None:
+    """Empty the game's save folder (backed up first; the folder itself is moved aside, never deleted)."""
+    old = backup(work_dir, "before_new_game")
+    dst = save_dir(work_dir)
+    if dst.exists():
+        trash = work_dir / "out" / f"_trash_save_{_stamp()}"
+        n = 1
+        while trash.exists():
+            trash = trash.with_name(f"_trash_save_{_stamp()}_{n}")
+            n += 1
+        os.replace(dst, trash)
+    dst.mkdir(parents=True, exist_ok=True)
+    return old
+
+
+def new_game(work_dir: Path, name: str | None = None) -> tuple[dict | None, dict]:
+    """New Save: the game's save is kept in My saves (keep_game_save), the game's save folder is emptied so the next
+    start is a completely new game, and a new, empty library save ("Save N") becomes the one in use.
+    Returns (where the old save went, the new save)."""
+    kept = keep_game_save(work_dir)
+    _clear_game_save(work_dir)
+    root = slots_dir(work_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    ids = [int(m.group(1)) for p in root.iterdir() if (m := _SLOT_RE.match(p.name))]
+    sid = max(ids, default=0) + 1
+    dst = _slot_path(work_dir, sid)
+    (dst / "data").mkdir(parents=True)
+    now = time.time()
+    _write_json(dst / "slot.json", {"name": (name or "").strip()[:60] or _next_name(work_dir), "created": now,
+                                     "updated": now})
+    _set_active(work_dir, sid)
+    return kept, next(s for s in list_slots(work_dir) if s["id"] == sid)
+
+
 def load_slot(work_dir: Path, slot_id: int) -> Path | None:
-    """Use this save: copy the slot into the game's save folder (the game's save is backed up first)."""
+    """Use this save: the game's save is kept in My saves first (keep_game_save) and backed up, then the slot is
+    copied into the game's save folder.  An empty slot (a new game not saved yet) empties the game's save folder."""
     p = _checked_slot(work_dir, slot_id)
-    old = _replace_save(work_dir, p / "data")
+    if active_slot(work_dir) != int(slot_id):
+        keep_game_save(work_dir)
+    if has_save(p / "data"):
+        old = _replace_save(work_dir, p / "data")
+    else:
+        old = _clear_game_save(work_dir)
     _set_active(work_dir, int(slot_id))
     return old
 

@@ -2462,7 +2462,7 @@ class LauncherApp:
             if g_size:
                 cur_var.set(f"The game's save: last written {fmt(g_t).replace('  ', ' ')}"
                             + (f"  ·  loaded from “{act_name}”" if act_name else
-                               "  ·  not in My saves yet (select it and press New Save)"))
+                               "  ·  not in My saves yet (Save Current or New Save keeps it there)"))
             else:
                 cur_var.set("The game has no save yet. Pick one below and press Use this save, or play until "
                             "the first autosave.")
@@ -2490,7 +2490,9 @@ class LauncherApp:
                     g_t, g_size, active=True)
             gid = group("lib", "My saves", len(slots))
             for s in slots:
-                add(gid, f"lib:{s['id']}", {"kind": "lib", "id": s["id"], "name": s["name"], "path": s["path"] / "data"},
+                add(gid, f"lib:{s['id']}", {"kind": "lib", "id": s["id"], "name": s["name"]
+                                            + ("" if s["size"] else "  (new game, not saved yet)"),
+                                            "path": s["path"] / "data"},
                     s["updated"], s["size"], active=s["active"])
             emus = save_tools.emulator_save_candidates()
             gid = group("emu", "Emulator saves", len(emus))
@@ -2524,14 +2526,13 @@ class LauncherApp:
             empty = bool(s and s.get("empty"))
             b_use.configure(state="normal" if kind in ("lib", "emu", "bak") and not empty else "disabled")
             b_current.configure(state="normal" if kind == "lib" and game else "disabled")
-            b_new.configure(state="normal" if ((kind in ("emu", "bak") and not empty) or
-                                               (kind not in ("emu", "bak") and game)) else "disabled")
+            b_new.configure(state="disabled" if kind in ("emu", "bak") and empty else "normal")
             b_rename.configure(state="normal" if kind == "lib" else "disabled")
             b_delete.configure(state="normal" if kind == "lib" else "disabled")
             hint_var.set({
-                "game": "The save the game uses now. New Save keeps a copy of it in My saves.",
-                "lib": "Use: load it into the game · Save Current: update it with the game's latest save · "
-                       "Rename (double-click) · Delete.",
+                "game": "The save the game uses now. New Save keeps it in My saves and starts a completely new game.",
+                "lib": "Use: load it into the game (the save in use is kept in My saves) · Save Current: update it "
+                       "with the game's latest save · New Save: a completely new game · Rename (double-click) · Delete.",
                 "emu": "An emulator's save (read only here). Use: load it into the game · New Save: copy it "
                        "into My saves.",
                 "bak": "A backup or test save (read only here). Use: load it into the game · New Save: copy it "
@@ -2576,14 +2577,30 @@ class LauncherApp:
             s = selected()
             if busy():
                 return
-            src = s["path"] if s and s["kind"] in ("emu", "bak") else None
+            if s and s["kind"] in ("emu", "bak"):        # an emulator save / backup: copied into My saves
+                try:
+                    new = save_tools.new_slot(self.work, src=s["path"])
+                except (ValueError, OSError) as e:
+                    messagebox.showerror("New Save", str(e), parent=win)
+                    return
+                self.log(f"[launcher] new save “{new['name']}” created from {s['name']}", "good")
+                refresh(f"lib:{new['id']}")
+                return
+            # a completely new game: the save in use is kept in My saves, the game starts from the beginning
+            from tkinter import simpledialog
+            name = simpledialog.askstring(
+                "New Save", "A completely new game: your current save is kept in My saves, and the next Play "
+                "starts the game from the beginning.\n\nName of the new save:",
+                initialvalue=save_tools._next_name(self.work), parent=win)
+            if name is None:
+                return
             try:
-                new = save_tools.new_slot(self.work, src=src)
+                kept, new = save_tools.new_game(self.work, name)
             except (ValueError, OSError) as e:
                 messagebox.showerror("New Save", str(e), parent=win)
                 return
-            what = s["name"] if src else "the game's save"
-            self.log(f"[launcher] new save “{new['name']}” created from {what}", "good")
+            self.log(f"[launcher] new save “{new['name']}”: a new game"
+                     + (f" (the previous save is kept as “{kept['name']}”)" if kept else ""), "good")
             refresh(f"lib:{new['id']}")
 
         def do_rename() -> None:
