@@ -15,6 +15,37 @@
 > This project is not affiliated with, endorsed or sponsored by Nintendo, Game Freak, Creatures or The Pokémon Company.
 > All trademarks belong to their owners. Do not open issues asking for game files or keys.
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/images/jubilife.jpg" width="100%" alt="Jubilife Village running natively at 159 fps">
+  <br><sub>Jubilife Village, native Windows build: 2x render scale, maximum draw distance, 159 fps (counter top left, RTX 5070)</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/fieldlands.jpg" alt="Obsidian Fieldlands base camp"></td>
+    <td width="50%"><img src="docs/images/ingame-menu.jpg" alt="In-game options menu"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Obsidian Fieldlands, out in the wild</sub></td>
+    <td align="center"><sub>In-game menu (F1): display, world, sound, controls, cheats</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/launcher.png" alt="LodeStar launcher"></td>
+    <td width="50%"><img src="docs/images/controller.png" alt="Controller settings"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>The launcher: import your dump, Build, Play</sub></td>
+    <td align="center"><sub>Any controller: Xbox, PlayStation, Switch Pro, 8BitDo and others</sub></td>
+  </tr>
+</table>
+
+<details>
+<summary>More: launcher options</summary>
+<p align="center"><img src="docs/images/options.png" alt="Launcher options" width="480"></p>
+</details>
+
 ## Getting started
 
 **Download → import your dump → Build → Play.** The installer and the launcher set up everything else for you.
