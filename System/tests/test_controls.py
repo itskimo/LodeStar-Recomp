@@ -189,7 +189,7 @@ def test_keyboard_defaults_match_runtime():
     src = (Path(__file__).resolve().parents[1] / "Engine" / "Runtime" / "src" / "sw_hid.c").read_text(encoding="utf-8")
     body = src[src.index("#define K_DEFAULT_MAP"):]
     body = body[:body.index("}}") + 2]
-    vk = {"VK_RETURN": 13, "VK_LCONTROL": 0xA2, "VK_BACK": 8, "VK_SPACE": 32, "VK_RBUTTON": 2, "VK_LBUTTON": 1,
+    vk = {"VK_ESCAPE": 27, "VK_RETURN": 13, "VK_LCONTROL": 0xA2, "VK_BACK": 8, "VK_SPACE": 32, "VK_RBUTTON": 2, "VK_LBUTTON": 1,
           "VK_MBUTTON": 4, "VK_TAB": 9, "VK_LSHIFT": 0xA0, "VK_UP": 0x26, "VK_DOWN": 0x28, "VK_LEFT": 0x25,
           "VK_RIGHT": 0x27}
     vk.update({f"VK_NUMPAD{i}": 0x60 + i for i in range(10)})

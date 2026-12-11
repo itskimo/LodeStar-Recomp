@@ -11,7 +11,7 @@
  * Keyboard (Switch buttons), one hand on W A S D and the other on the mouse:
  *   A = E / Enter (talk)   B = C / Left Ctrl / Backspace (crouch, back)   X = F (item / Pokemon)   Y = Space (dodge)
  *   L = Q    R = R    ZL = right mouse (focus)   ZR = left mouse (throw)   + = G (ride)   - = Tab (map)
- *   L3 = Left Shift   R3 = middle mouse   d-pad = 1 2 3 4 / arrow keys   move = W A S D   camera = mouse / numpad
+ *   L3 = Left Shift   R3 = middle mouse   d-pad = 1 2 3 4 / arrow keys (menu = d-pad up, also Esc)   move = W A S D   camera = mouse / numpad
  * SW_INPUT=none reports nothing pressed.
  */
 #include "sw_rt.h"
@@ -69,11 +69,11 @@ static const char *const k_names[K_COUNT] = {
 /* one hand on W A S D, the other on the mouse; the actions are what the game's own tips say each button does:
  * A talk = E, B crouch / back = C / Left Ctrl, X item / Pokemon = F, Y dodge = Space, L / R = Q / R,
  * ZL focus = right mouse, ZR throw = left mouse, + ride = G, - map = Tab, L3 = Left Shift, R3 = middle mouse,
- * d-pad (up menu, down Pokedex) = 1 2 3 4 */
+ * d-pad (up menu, down Pokedex) = 1 2 3 4, menu also Esc */
 #define K_DEFAULT_MAP { \
     {'E', VK_RETURN}, {'C', VK_LCONTROL, VK_BACK}, {'F'}, {VK_SPACE}, {'Q'}, {'R'}, {VK_RBUTTON}, {VK_LBUTTON}, \
     {'G'}, {VK_TAB}, {VK_LSHIFT}, {VK_MBUTTON}, \
-    {'1', VK_UP}, {'2', VK_DOWN}, {'3', VK_LEFT}, {'4', VK_RIGHT}, {'A'}, {'D'}, {'W'}, {'S'}, \
+    {'1', VK_UP, VK_ESCAPE}, {'2', VK_DOWN}, {'3', VK_LEFT}, {'4', VK_RIGHT}, {'A'}, {'D'}, {'W'}, {'S'}, \
     {VK_NUMPAD4}, {VK_NUMPAD6}, {VK_NUMPAD8}, {VK_NUMPAD5, VK_NUMPAD2}}
 static int k_map[K_COUNT][4] = K_DEFAULT_MAP;
 

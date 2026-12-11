@@ -34,7 +34,7 @@ DEFAULTS: dict[str, list[int]] = {
     "A": [ord("E"), VK_RETURN], "B": [ord("C"), VK_LCONTROL, VK_BACK], "X": [ord("F")], "Y": [VK_SPACE],
     "L": [ord("Q")], "R": [ord("R")], "ZL": [VK_RBUTTON], "ZR": [VK_LBUTTON],
     "PLUS": [ord("G")], "MINUS": [VK_TAB], "LSTICK": [VK_LSHIFT], "RSTICK": [VK_MBUTTON],
-    "DPAD_UP": [ord("1"), VK_UP], "DPAD_DOWN": [ord("2"), VK_DOWN], "DPAD_LEFT": [ord("3"), VK_LEFT],
+    "DPAD_UP": [ord("1"), VK_UP, 27], "DPAD_DOWN": [ord("2"), VK_DOWN], "DPAD_LEFT": [ord("3"), VK_LEFT],
     "DPAD_RIGHT": [ord("4"), VK_RIGHT],
     "LS_UP": [ord("W")], "LS_DOWN": [ord("S")], "LS_LEFT": [ord("A")], "LS_RIGHT": [ord("D")],
     "RS_UP": [VK_NUMPAD + 8], "RS_DOWN": [VK_NUMPAD + 5, VK_NUMPAD + 2],

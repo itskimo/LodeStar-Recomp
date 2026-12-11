@@ -601,7 +601,7 @@ static void control_rows(void)
     k[n++] = {K_TOGGLE, "Invert mouse up / down", "Moving the mouse up looks down.", R_M_INV};
     for (int i = 0; i < sw_keys_count() && n < 39; i++)
         k[n++] = {K_BIND, sw_keys_label(i), "A: press the new key or mouse button (it replaces the old ones).  Y: add one more key.  X: clear.  Esc: cancel.", R_KB0 + i};
-    k[n++] = {K_ACTION, "Reset all keys", "Every key back to the default: W A S D move, mouse camera, E talk, Space dodge, C crouch, left / right mouse throw / aim...", R_KB_RESET};
+    k[n++] = {K_ACTION, "Reset all keys", "Every key back to the default: W A S D move, mouse camera, E talk, Esc menu, Space dodge, C crouch, left / right mouse throw / aim...", R_KB_RESET};
     g_keys_n = n;
     Row *p = g_pad_rows;
     n = 0;
