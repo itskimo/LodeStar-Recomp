@@ -489,10 +489,41 @@ static void camspd_wrap(SwCpu *c)
 #define MOUSE_YAW_SIGN (-1.0)
 #define MOUSE_PITCH_SIGN (-1.0)
 int sw_mouse_take(double *yaw, double *pitch);
+/* Aiming / focus cameras (the turns at main 0x1a04708 and 0x1a04654) keep their own angles and add the motion-aiming
+ * deltas main 0x1a0c588(camera, &yaw, &pitch) returns (radians; zeroed first, filled from the gyro when motion aiming
+ * is on, camera+0xecd8).  The mouse is added there, so those cameras turn with it too.  While one of them asks, the
+ * field camera leaves the mouse to it. */
+#define CAM_MOTION_FN M(0x1a0c588ull)
+#define MOTION_YAW_SIGN (-1.0)
+#define MOTION_PITCH_SIGN (1.0)
+static void (*g_motion_orig)(SwCpu *c);
+static volatile long long g_motion_t;        /* QPC time an aiming camera last asked */
+static void motion_wrap(SwCpu *c)
+{
+    u64 py = c->x[1], pp = c->x[2];
+    g_motion_orig(c);
+    LARGE_INTEGER q; QueryPerformanceCounter(&q);
+    g_motion_t = q.QuadPart;
+    double dyaw, dpitch;
+    if (!py || !pp || !sw_mouse_take(&dyaw, &dpitch)) return;
+    *(float *)(uintptr_t)py += (float)(MOTION_YAW_SIGN * dyaw);
+    *(float *)(uintptr_t)pp += (float)(MOTION_PITCH_SIGN * dpitch);
+    static int log = -1;
+    if (log < 0) { const char *e = getenv("SW_MOUSE_LOG"); log = e && *e == '1'; }
+    if (log) fprintf(stderr, "[mouse] aim camera take %.4f %.4f -> %.4f %.4f\n", dyaw, dpitch,
+                     *(float *)(uintptr_t)py, *(float *)(uintptr_t)pp);
+}
+
 static void mouse_turn(u64 cam)
 {
     static int log = -1;
     if (log < 0) { const char *e = getenv("SW_MOUSE_LOG"); log = e && *e == '1'; }
+    {   /* an aiming camera asked within the last 100 ms: the mouse is its */
+        static LARGE_INTEGER fq;
+        LARGE_INTEGER q; QueryPerformanceCounter(&q);
+        if (!fq.QuadPart) QueryPerformanceFrequency(&fq);
+        if (g_motion_t && q.QuadPart - g_motion_t < fq.QuadPart / 10) return;
+    }
     double dyaw, dpitch;
     int got = cam && sw_mouse_take(&dyaw, &dpitch);
     if (log) {
@@ -1501,6 +1532,8 @@ static void fps_hooks_init(void)
                 fprintf(stderr, "[fps] camera turn speed hook on 0x%llx\n", (unsigned long long)CAM_SPEED_FN);
             if (install(CAM_AUTO_FN, camauto_wrap, &g_camauto_orig))
                 fprintf(stderr, "[fps] camera auto-turn hook on 0x%llx\n", (unsigned long long)CAM_AUTO_FN);
+            if (install(CAM_MOTION_FN, motion_wrap, &g_motion_orig))
+                fprintf(stderr, "[mouse] aiming camera hook on 0x%llx\n", (unsigned long long)CAM_MOTION_FN);
         }
     }
     if (install(WBIN_UPDATE, wbin_wrap, &g_wbin_orig))
