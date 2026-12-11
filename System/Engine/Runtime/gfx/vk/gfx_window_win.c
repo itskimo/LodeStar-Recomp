@@ -203,8 +203,25 @@ int gfx_window_monitor_size(int *w, int *h) {
     return 1;
 }
 
+// Raw mouse motion (WM_INPUT): counts straight from the mouse, without Windows pointer acceleration. The mouse
+// camera (src/sw_hid.c) sets the callback; the window code itself does nothing else with it.
+void (*gfx_raw_mouse_cb)(long dx, long dy);
+
+static void raw_mouse_input(LPARAM l) {
+    RAWINPUT ri;
+    UINT size = sizeof ri;
+    if (GetRawInputData((HRAWINPUT)l, RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) == (UINT)-1) return;
+    if (ri.header.dwType != RIM_TYPEMOUSE || (ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) return;   // tablets, RDP
+    if ((ri.data.mouse.lLastX || ri.data.mouse.lLastY) && gfx_raw_mouse_cb)
+        gfx_raw_mouse_cb(ri.data.mouse.lLastX, ri.data.mouse.lLastY);
+}
+
 static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     LRESULT input_res;
+    if (m == WM_INPUT) {
+        raw_mouse_input(l);
+        return DefWindowProcW(h, m, w, l);
+    }
     if (input_window_msg(h, m, w, l, &input_res)) return input_res;
     if (menu_window_msg(h, m, w, l, &input_res)) return input_res;
     switch (m) {
@@ -331,6 +348,10 @@ static void window_main(void *arg) {
         rt_log("gfx: CreateWindowEx failed (%lu)", GetLastError());
         g_wnd_failed = 1;
     } else {
+        // raw mouse motion while the window is in front (no RIDEV_NOLEGACY: the cursor and clicks keep working)
+        RAWINPUTDEVICE rid = {.usUsagePage = 0x01, .usUsage = 0x02, .dwFlags = 0, .hwndTarget = g_hwnd};
+        if (!background && !RegisterRawInputDevices(&rid, 1, sizeof rid))
+            rt_log("gfx: raw mouse input unavailable (%lu); the mouse camera uses the cursor", GetLastError());
         // An IME switched on over the game attaches to this window and then shows its candidate window and eats the keys
         // it composes, although there is nothing here to type into (a Chinese IME takes Shift, the B button by default).
         // Detaching the game's window leaves the software keyboard alone: its edit box sits in a window of its own

@@ -148,19 +148,91 @@ static int down(int action)
 }
 
 /* Mouse camera (SW_MOUSE_CAMERA=1, set by the launcher's Keyboard / Mouse tab):
- * while the game window has the focus the cursor is hidden, held in the middle
- * of the window and its movement drives the right stick.  SW_MOUSE_SENS
- * (0.1..10, default 1) scales it, SW_MOUSE_INVERT_Y=1 flips up/down.  F2
- * frees / captures the cursor again.  Mouse buttons are bound like keys
+ * while the game window has the focus the cursor is hidden and held in the
+ * middle of the window.  The mouse turns the field camera directly
+ * (sw_mouse_take, called by the camera update in sw_hooks.c): an angle per
+ * mouse count, read as raw input (WM_INPUT, gfx_window_win.c), so there is no
+ * top speed and no Windows pointer acceleration - twice the movement is twice
+ * the turn.  Where the field camera does not run (battles, menus) the
+ * movement drives the right stick as before.  SW_MOUSE_SENS (0.1..10,
+ * default 1) scales it, SW_MOUSE_INVERT_Y=1 flips up/down.  F2 frees /
+ * captures the cursor again.  Mouse buttons are bound like keys
  * (VK_LBUTTON=1, VK_RBUTTON=2, VK_MBUTTON=4, X1=5, X2=6) in SW_KEYMAP. */
 static int g_mouse_captured = 1, g_mouse_active;
 static double g_mouse_vx, g_mouse_vy;
 static HCURSOR g_mouse_blank, g_mouse_old;
 static HWND g_mouse_wnd;
 static LARGE_INTEGER g_mouse_t, g_mouse_fq;
+/* mouse counts not yet used: raw input adds (window thread), the camera / the stick take (exchange to 0) */
+static volatile LONG g_mraw_x, g_mraw_y;
+static volatile LONG g_mraw_seen;            /* raw input works on this PC: the cursor delta is not used */
+static volatile LONG g_mouse_live;           /* captured: the camera may take movement */
+static volatile long long g_cam_took;        /* QPC time the field camera last asked for movement */
+static void mouse_env_init(void);
+
+/* gfx_window_win.c: raw mouse motion of the game window (a pointer, so the window code links without this file) */
+extern void (*gfx_raw_mouse_cb)(long dx, long dy);
+static void raw_mouse(long dx, long dy)
+{
+    InterlockedExchange(&g_mraw_seen, 1);
+    if (!g_mouse_live) return;
+    InterlockedExchangeAdd(&g_mraw_x, dx);
+    InterlockedExchangeAdd(&g_mraw_y, dy);
+}
+
+static int field_camera_live(void)
+{
+    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    if (!g_mouse_fq.QuadPart) QueryPerformanceFrequency(&g_mouse_fq);
+    return g_cam_took && now.QuadPart - g_cam_took < g_mouse_fq.QuadPart / 8;   /* asked within 125 ms */
+}
+
+/* The field camera's mouse turn of this frame in radians (yaw right +, pitch up +), sensitivity applied; 0 when the
+ * mouse camera is off or the cursor is free.  Called once a frame by the camera update (sw_hooks.c). */
+int sw_mouse_take(double *yaw, double *pitch)
+{
+    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    g_cam_took = now.QuadPart;
+    LONG dx = InterlockedExchange(&g_mraw_x, 0), dy = InterlockedExchange(&g_mraw_y, 0);
+    *yaw = *pitch = 0;
+    {   /* SW_AUTO_MOUSE=start,stop,x,y (test runs): x / y mouse counts per second between the times, in seconds
+         * after the field camera first asked (in the world) */
+        static int init; static double am[4] = {-1, -1, 0, 0}, carry_x, carry_y;
+        static LARGE_INTEGER f0, last;
+        if (!init) {
+            init = 1;
+            const char *e = getenv("SW_AUTO_MOUSE");
+            if (e) sscanf(e, "%lf,%lf,%lf,%lf", &am[0], &am[1], &am[2], &am[3]);
+            if (!g_mouse_fq.QuadPart) QueryPerformanceFrequency(&g_mouse_fq);
+            f0 = last = now;
+        }
+        if (am[0] >= 0) {
+            double t = (double)(now.QuadPart - f0.QuadPart) / g_mouse_fq.QuadPart;
+            double step = (double)(now.QuadPart - last.QuadPart) / g_mouse_fq.QuadPart;
+            if (t >= am[0] && t <= am[1]) {
+                carry_x += am[2] * step; carry_y += am[3] * step;
+                dx += (LONG)carry_x; dy += (LONG)carry_y;
+                carry_x -= (LONG)carry_x; carry_y -= (LONG)carry_y;
+                mouse_env_init();
+                if (g_mouse_file_sens > 0) g_mouse_sens = g_mouse_file_sens;
+                g_mouse_live = 1;
+            }
+        }
+        last = now;
+    }
+    if (!g_mouse_live || (!dx && !dy)) return 0;
+    const double rad_per_count = 0.0022;     /* sens 1: 800 dpi = 100 degrees per inch, 1600 dpi = 200 */
+    *yaw = dx * rad_per_count * g_mouse_sens;
+    *pitch = -dy * rad_per_count * g_mouse_sens;
+    if (g_mouse_inv) *pitch = -*pitch;
+    return 1;
+}
 
 static void mouse_release(void)
 {
+    g_mouse_live = 0;
+    InterlockedExchange(&g_mraw_x, 0);
+    InterlockedExchange(&g_mraw_y, 0);
     if (!g_mouse_active) return;
     g_mouse_active = 0;
     ClipCursor(NULL);
@@ -173,6 +245,7 @@ static void mouse_env_init(void);
 static void mouse_look(NpadState *s, int focused)
 {
     mouse_env_init();
+    if (!gfx_raw_mouse_cb) gfx_raw_mouse_cb = raw_mouse;
     if (!g_mouse_fq.QuadPart) QueryPerformanceFrequency(&g_mouse_fq);
     /* the key map file's MOUSE_* lines (the Controls window) win over the start-up variables */
     if (g_mouse_file_on >= 0) g_mouse_on = g_mouse_file_on;
@@ -217,11 +290,24 @@ static void mouse_look(NpadState *s, int focused)
     g_mouse_t = now;
     int dx = p.x - ctr.x, dy = p.y - ctr.y;
     if (dx || dy) SetCursorPos(ctr.x, ctr.y);
+    if (!g_mouse_live) {                       /* first poll after a capture: start from nothing */
+        InterlockedExchange(&g_mraw_x, 0);
+        InterlockedExchange(&g_mraw_y, 0);
+        g_mouse_live = 1;
+        return;
+    }
+    if (!g_mraw_seen && (dx || dy)) {          /* no raw input on this PC: the cursor's movement instead */
+        InterlockedExchangeAdd(&g_mraw_x, dx);
+        InterlockedExchangeAdd(&g_mraw_y, dy);
+    }
+    if (field_camera_live()) { g_mouse_vx = g_mouse_vy = 0; return; }   /* the camera takes the movement itself */
+    /* no field camera (battle, menus): the movement drives the right stick, as before.
+     * counts per second -> stick: 1200 per second is a full deflection at sens 1; light smoothing so polls
+     * between mouse reports do not flicker to 0 */
+    LONG mx_c = InterlockedExchange(&g_mraw_x, 0), my_c = InterlockedExchange(&g_mraw_y, 0);
     if (dt < 0.002) dt = 0.002;
     if (dt > 0.1) dt = 0.1;
-    /* pixels per second -> stick: 1200 px/s is a full deflection at sens 1;
-     * light smoothing so polls between mouse reports do not flicker to 0 */
-    double tx = dx / dt / 1200.0 * g_mouse_sens, ty = -dy / dt / 1200.0 * g_mouse_sens;
+    double tx = mx_c / dt / 1200.0 * g_mouse_sens, ty = -my_c / dt / 1200.0 * g_mouse_sens;
     if (g_mouse_inv) ty = -ty;
     g_mouse_vx = g_mouse_vx * 0.35 + tx * 0.65;
     g_mouse_vy = g_mouse_vy * 0.35 + ty * 0.65;
@@ -612,7 +698,7 @@ static void poll(NpadState *s)
         if (down(K_RS_UP)) s->ry = STICK_MAX;
         if (down(K_RS_DOWN)) s->ry = -STICK_MAX;
     }
-    mouse_look(s, focused);
+    mouse_look(s, focused && !sw_menu_is_open());   /* the game menu: the camera does not turn behind it */
     {   void sw_route_io(NpadState *s, u64 *b, int focused, int scripted); sw_route_io(s, &b, focused, scripted); }
 #endif
 #if defined(_WIN32)

@@ -480,6 +480,44 @@ static void camspd_wrap(SwCpu *c)
  * [0x44c] * ramp per frame (wrapped to +-pi).  At 60+ fps both ran 2x as fast.  Wrapped: the changes of the ramp
  * and the yaw made by this call are scaled by frame_scale() (exact once the ramp is at its limit; while it ramps the
  * yaw step uses the unscaled ramp of this frame - a slight difference during the first frames only). */
+/* Mouse camera (sw_hid.c sw_mouse_take): the field camera turned by the mouse's own movement, an angle per mouse
+ * count with no top speed (the stick path caps at the stick's full turn rate).  The stick turn (main 0x1a0bce4) does
+ * yaw(f32 +0x360) += P * x * [+0x420] and pitch(f64 +0x700, 0..1) += P * y * [+0x708], each flipped by the game's
+ * invert options (+0x3e9 x, +0x3e8 y).  The mouse adds its yaw in radians and its pitch scaled by [+0x708] / [+0x420],
+ * so up / down keeps the game's own balance against left / right.  MOUSE_YAW_SIGN / MOUSE_PITCH_SIGN: the direction
+ * the stick moves them for right / up (measured with SW_AUTO_RS and SW_MOUSE_LOG=1). */
+#define MOUSE_YAW_SIGN (-1.0)
+#define MOUSE_PITCH_SIGN (-1.0)
+int sw_mouse_take(double *yaw, double *pitch);
+static void mouse_turn(u64 cam)
+{
+    static int log = -1;
+    if (log < 0) { const char *e = getenv("SW_MOUSE_LOG"); log = e && *e == '1'; }
+    double dyaw, dpitch;
+    int got = cam && sw_mouse_take(&dyaw, &dpitch);
+    if (log) {
+        static int n;
+        if (++n % 15 == 0 || got)
+            fprintf(stderr, "[mouse] cam yaw %.4f pitch %.4f yawk %.4f pitchk %.4f inv %d/%d stick %.3f %.3f %.3f %.3f take %d %.4f %.4f\n",
+                    *(float *)(uintptr_t)(cam + 0x360), *(double *)(uintptr_t)(cam + 0x700),
+                    *(float *)(uintptr_t)(cam + 0x420), *(float *)(uintptr_t)(cam + 0x708),
+                    *(u8 *)(uintptr_t)(cam + 0x3e9), *(u8 *)(uintptr_t)(cam + 0x3e8),
+                    *(float *)(uintptr_t)(cam + 0x434), *(float *)(uintptr_t)(cam + 0x43c),
+                    *(float *)(uintptr_t)(cam + 0x438), *(float *)(uintptr_t)(cam + 0x440), got, got ? dyaw : 0, got ? dpitch : 0);
+    }
+    if (!got) return;
+    const double PI = 3.14159265358979323846;
+    float kx = *(float *)(uintptr_t)(cam + 0x420), ky = *(float *)(uintptr_t)(cam + 0x708);
+    double sx = *(u8 *)(uintptr_t)(cam + 0x3e9) ? -1.0 : 1.0, sy = *(u8 *)(uintptr_t)(cam + 0x3e8) ? -1.0 : 1.0;
+    double pitch_per_rad = (kx > 1e-6f && ky > 1e-6f && kx < 1e6f && ky < 1e6f) ? (double)ky / (double)kx : 1.0 / 1.2;
+    float *yaw = (float *)(uintptr_t)(cam + 0x360);
+    double *pitch = (double *)(uintptr_t)(cam + 0x700);
+    double y = remainder((double)*yaw + MOUSE_YAW_SIGN * sx * dyaw, 2 * PI);
+    *yaw = (float)y;
+    double p = *pitch + MOUSE_PITCH_SIGN * sy * dpitch * pitch_per_rad;
+    *pitch = p < 0 ? 0 : p > 1 ? 1 : p;
+}
+
 #define CAM_AUTO_FN M(0x1a05724ull)
 static void (*g_camauto_orig)(SwCpu *c);
 static void camauto_wrap(SwCpu *c)
@@ -490,12 +528,13 @@ static void camauto_wrap(SwCpu *c)
         fprintf(stderr, "[field] first field camera frame: in the world\n");
     }
     { void sw_cheats_tick(SwCpu *c); sw_cheats_tick(c); }   /* sw_cheats.c: the Cheats tab, once a frame */
-    if (g_fps_target < 60) { g_camauto_orig(c); return; }
+    u64 cam = c->x[0];
+    if (g_fps_target < 60) { g_camauto_orig(c); mouse_turn(cam); return; }
     float *yaw = (float *)(uintptr_t)(c->x[0] + 0x360), *ramp = (float *)(uintptr_t)(c->x[0] + 0x3ec);
     float y0 = *yaw, r0 = *ramp;
     g_camauto_orig(c);
     double k = frame_scale();
-    if (k >= 1.0) return;
+    if (k >= 1.0) { mouse_turn(cam); return; }
     float y1 = *yaw, r1 = *ramp;
     if (r1 != r0) *ramp = (float)(r0 + (r1 - r0) * k);
     if (y1 != y0) {
@@ -505,6 +544,7 @@ static void camauto_wrap(SwCpu *c)
         if (fabs((double)y1) <= PI) y = remainder(y, 2 * PI);     /* the game wrapped its result: keep it wrapped */
         *yaw = (float)y;
     }
+    mouse_turn(cam);
 }
 
 /* ---- Frame-counted systems above 30 fps (build 7FCAD279) ------------------------------------------------------
