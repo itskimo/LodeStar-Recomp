@@ -13,11 +13,11 @@ MAX_KEYS = 4
 
 # (name in the file, label in the launcher)
 ACTIONS = [
-    ("A", "A  (confirm / talk)"), ("B", "B  (back / dodge)"), ("X", "X"), ("Y", "Y"),
-    ("L", "L"), ("R", "R"), ("ZL", "ZL  (aim)"), ("ZR", "ZR  (throw)"),
-    ("PLUS", "+  (menu)"), ("MINUS", "-  (map)"), ("LSTICK", "Left stick click"),
+    ("A", "A  (talk / interact / confirm)"), ("B", "B  (crouch / back)"), ("X", "X  (item / Pokémon)"),
+    ("Y", "Y  (dodge)"), ("L", "L"), ("R", "R"), ("ZL", "ZL  (focus / aim)"), ("ZR", "ZR  (throw)"),
+    ("PLUS", "+  (ride)"), ("MINUS", "-  (map)"), ("LSTICK", "Left stick click"),
     ("RSTICK", "Right stick click"),
-    ("DPAD_UP", "D-pad up"), ("DPAD_DOWN", "D-pad down"), ("DPAD_LEFT", "D-pad left"),
+    ("DPAD_UP", "D-pad up  (menu)"), ("DPAD_DOWN", "D-pad down  (Pokédex)"), ("DPAD_LEFT", "D-pad left"),
     ("DPAD_RIGHT", "D-pad right"),
     ("LS_UP", "Move up"), ("LS_DOWN", "Move down"), ("LS_LEFT", "Move left"), ("LS_RIGHT", "Move right"),
     ("RS_UP", "Camera up"), ("RS_DOWN", "Camera down"), ("RS_LEFT", "Camera left"),
@@ -27,13 +27,15 @@ ACTIONS = [
 VK_RETURN, VK_SPACE, VK_BACK, VK_TAB, VK_SHIFT, VK_LSHIFT = 13, 32, 8, 9, 16, 0xA0
 VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN = 0x25, 0x26, 0x27, 0x28
 VK_NUMPAD = 0x60   # numpad 0..9 = 0x60..0x69
-VK_LBUTTON, VK_RBUTTON = 0x01, 0x02   # mouse buttons bind like keys (sw_hid.c)
+VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_LCONTROL = 0x01, 0x02, 0x04, 0xA2   # mouse buttons bind like keys
 
+# one hand on W A S D, the other on the mouse (sw_hid.c k_map)
 DEFAULTS: dict[str, list[int]] = {
-    "A": [VK_RETURN, VK_SPACE, ord("K")], "B": [VK_BACK, ord("L")], "X": [ord("I")], "Y": [ord("J")],
-    "L": [ord("Q")], "R": [ord("E")], "ZL": [VK_RBUTTON, ord("1")], "ZR": [VK_LBUTTON, ord("3")],
-    "PLUS": [VK_TAB, ord("P")], "MINUS": [ord("M")], "LSTICK": [VK_LSHIFT], "RSTICK": [ord("R")],
-    "DPAD_UP": [VK_UP], "DPAD_DOWN": [VK_DOWN], "DPAD_LEFT": [VK_LEFT], "DPAD_RIGHT": [VK_RIGHT],
+    "A": [ord("E"), VK_RETURN], "B": [ord("C"), VK_LCONTROL, VK_BACK], "X": [ord("F")], "Y": [VK_SPACE],
+    "L": [ord("Q")], "R": [ord("R")], "ZL": [VK_RBUTTON], "ZR": [VK_LBUTTON],
+    "PLUS": [ord("G")], "MINUS": [VK_TAB], "LSTICK": [VK_LSHIFT], "RSTICK": [VK_MBUTTON],
+    "DPAD_UP": [ord("1"), VK_UP], "DPAD_DOWN": [ord("2"), VK_DOWN], "DPAD_LEFT": [ord("3"), VK_LEFT],
+    "DPAD_RIGHT": [ord("4"), VK_RIGHT],
     "LS_UP": [ord("W")], "LS_DOWN": [ord("S")], "LS_LEFT": [ord("A")], "LS_RIGHT": [ord("D")],
     "RS_UP": [VK_NUMPAD + 8], "RS_DOWN": [VK_NUMPAD + 5, VK_NUMPAD + 2],
     "RS_LEFT": [VK_NUMPAD + 4], "RS_RIGHT": [VK_NUMPAD + 6],

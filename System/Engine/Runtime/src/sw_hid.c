@@ -8,10 +8,10 @@
  * keyboard while the game window has the focus.  State layout follows libnx
  * (HidNpadCommonState, 40 bytes).
  *
- * Keyboard (Switch buttons):
- *   A = Enter / Space / K      B = Backspace / L     X = I      Y = J
- *   L = Q    R = E    ZL = 1   ZR = 3   + = Tab / P  - = M
- *   left stick = W A S D       d-pad = arrow keys    right stick = numpad 8 4 5 6
+ * Keyboard (Switch buttons), one hand on W A S D and the other on the mouse:
+ *   A = E / Enter (talk)   B = C / Left Ctrl / Backspace (crouch, back)   X = F (item / Pokemon)   Y = Space (dodge)
+ *   L = Q    R = R    ZL = right mouse (focus)   ZR = left mouse (throw)   + = G (ride)   - = Tab (map)
+ *   L3 = Left Shift   R3 = middle mouse   d-pad = 1 2 3 4 / arrow keys   move = W A S D   camera = mouse / numpad
  * SW_INPUT=none reports nothing pressed.
  */
 #include "sw_rt.h"
@@ -65,11 +65,17 @@ static const char *const k_names[K_COUNT] = {
     "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "PLUS", "MINUS", "LSTICK", "RSTICK",
     "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT", "LS_LEFT", "LS_RIGHT", "LS_UP", "LS_DOWN",
     "RS_LEFT", "RS_RIGHT", "RS_UP", "RS_DOWN"};
-static int k_map[K_COUNT][4] = {
-    {VK_RETURN, VK_SPACE, 'K'}, {VK_BACK, 'L'}, {'I'}, {'J'}, {'Q'}, {'E'}, {VK_RBUTTON, '1'}, {VK_LBUTTON, '3'},
-    {VK_TAB, 'P'}, {'M'}, {VK_LSHIFT}, {'R'},
-    {VK_UP}, {VK_DOWN}, {VK_LEFT}, {VK_RIGHT}, {'A'}, {'D'}, {'W'}, {'S'},
-    {VK_NUMPAD4}, {VK_NUMPAD6}, {VK_NUMPAD8}, {VK_NUMPAD5, VK_NUMPAD2}};
+/* the default keys (launcher/controls.py DEFAULTS); the keymap loader and the menu's reset use them too */
+/* one hand on W A S D, the other on the mouse; the actions are what the game's own tips say each button does:
+ * A talk = E, B crouch / back = C / Left Ctrl, X item / Pokemon = F, Y dodge = Space, L / R = Q / R,
+ * ZL focus = right mouse, ZR throw = left mouse, + ride = G, - map = Tab, L3 = Left Shift, R3 = middle mouse,
+ * d-pad (up menu, down Pokedex) = 1 2 3 4 */
+#define K_DEFAULT_MAP { \
+    {'E', VK_RETURN}, {'C', VK_LCONTROL, VK_BACK}, {'F'}, {VK_SPACE}, {'Q'}, {'R'}, {VK_RBUTTON}, {VK_LBUTTON}, \
+    {'G'}, {VK_TAB}, {VK_LSHIFT}, {VK_MBUTTON}, \
+    {'1', VK_UP}, {'2', VK_DOWN}, {'3', VK_LEFT}, {'4', VK_RIGHT}, {'A'}, {'D'}, {'W'}, {'S'}, \
+    {VK_NUMPAD4}, {VK_NUMPAD6}, {VK_NUMPAD8}, {VK_NUMPAD5, VK_NUMPAD2}}
+static int k_map[K_COUNT][4] = K_DEFAULT_MAP;
 
 /* Mouse settings in the same file (MOUSE_CAMERA=0|1, MOUSE_SENS=0.1..10, MOUSE_INVERT_Y=0|1) override the
  * SW_MOUSE_* variables, so a change made in the game menu applies at once. */
@@ -85,11 +91,7 @@ static void keymap_load(void)
     static ULONGLONG next_check;
     static FILETIME seen;
     static int have_seen;
-    static const int k_default[K_COUNT][4] = {
-        {VK_RETURN, VK_SPACE, 'K'}, {VK_BACK, 'L'}, {'I'}, {'J'}, {'Q'}, {'E'}, {VK_RBUTTON, '1'}, {VK_LBUTTON, '3'},
-        {VK_TAB, 'P'}, {'M'}, {VK_LSHIFT}, {'R'},
-        {VK_UP}, {VK_DOWN}, {VK_LEFT}, {VK_RIGHT}, {'A'}, {'D'}, {'W'}, {'S'},
-        {VK_NUMPAD4}, {VK_NUMPAD6}, {VK_NUMPAD8}, {VK_NUMPAD5, VK_NUMPAD2}};
+    static const int k_default[K_COUNT][4] = K_DEFAULT_MAP;
     ULONGLONG t = GetTickCount64();
     if (t < next_check) return;
     next_check = t + 500;
@@ -321,19 +323,15 @@ static void mouse_look(NpadState *s, int focused)
 
 /* ---- the game menu's Keyboard and mouse page (sw_menu.h, ui/sw_overlay.cpp) */
 static const char *const k_labels[K_COUNT] = {   /* launcher/controls.py ACTIONS (in k_names order) */
-    "A  (confirm / talk)", "B  (back / dodge)", "X", "Y", "L", "R", "ZL  (aim)", "ZR  (throw)",
-    "+  (menu)", "-  (map)", "Left stick click", "Right stick click",
-    "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Move left", "Move right", "Move up", "Move down",
+    "A  (talk / interact / confirm)", "B  (crouch / back)", "X  (item / Pok\xc3\xa9mon)", "Y  (dodge)", "L", "R",
+    "ZL  (focus / aim)", "ZR  (throw)", "+  (ride)", "-  (map)", "Left stick click", "Right stick click",
+    "D-pad up  (menu)", "D-pad down  (Pok\xc3\xa9" "dex)", "D-pad left", "D-pad right", "Move left", "Move right", "Move up", "Move down",
     "Camera left", "Camera right", "Camera up", "Camera down"};
 /* the order the launcher lists them in (Move / Camera up, down, left, right) */
 static const int k_order[K_COUNT] = {K_A, K_B, K_X, K_Y, K_L, K_R, K_ZL, K_ZR, K_PLUS, K_MINUS, K_L3, K_R3,
                                      K_UP, K_DOWN, K_LEFT, K_RIGHT, K_LS_UP, K_LS_DOWN, K_LS_LEFT, K_LS_RIGHT,
                                      K_RS_UP, K_RS_DOWN, K_RS_LEFT, K_RS_RIGHT};
-static const int k_defaults[K_COUNT][4] = {
-    {VK_RETURN, VK_SPACE, 'K'}, {VK_BACK, 'L'}, {'I'}, {'J'}, {'Q'}, {'E'}, {VK_RBUTTON, '1'}, {VK_LBUTTON, '3'},
-    {VK_TAB, 'P'}, {'M'}, {VK_LSHIFT}, {'R'},
-    {VK_UP}, {VK_DOWN}, {VK_LEFT}, {VK_RIGHT}, {'A'}, {'D'}, {'W'}, {'S'},
-    {VK_NUMPAD4}, {VK_NUMPAD6}, {VK_NUMPAD8}, {VK_NUMPAD5, VK_NUMPAD2}};
+static const int k_defaults[K_COUNT][4] = K_DEFAULT_MAP;
 
 int sw_keys_count(void) { return K_COUNT; }
 const char *sw_keys_label(int i) { return i >= 0 && i < K_COUNT ? k_labels[k_order[i]] : "?"; }

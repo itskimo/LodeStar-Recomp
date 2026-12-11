@@ -181,3 +181,22 @@ def test_known_generic_controller_layout():
     own = {**controls.GEN_DEFAULTS, "A": ["B9"]}
     assert controls.normalize_pad({"device": "j:1949:0402", "gmap": own})["gmap"]["A"] == ["B9"]   # kept
     assert controls.normalize_pad({"device": "any"})["gmap"] == controls.GEN_DEFAULTS
+
+
+def test_keyboard_defaults_match_runtime():
+    """controls.DEFAULTS = sw_hid.c K_DEFAULT_MAP (the game's own defaults and its in-game reset)."""
+    import re
+    src = (Path(__file__).resolve().parents[1] / "Engine" / "Runtime" / "src" / "sw_hid.c").read_text(encoding="utf-8")
+    body = src[src.index("#define K_DEFAULT_MAP"):]
+    body = body[:body.index("}}") + 2]
+    vk = {"VK_RETURN": 13, "VK_LCONTROL": 0xA2, "VK_BACK": 8, "VK_SPACE": 32, "VK_RBUTTON": 2, "VK_LBUTTON": 1,
+          "VK_MBUTTON": 4, "VK_TAB": 9, "VK_LSHIFT": 0xA0, "VK_UP": 0x26, "VK_DOWN": 0x28, "VK_LEFT": 0x25,
+          "VK_RIGHT": 0x27}
+    vk.update({f"VK_NUMPAD{i}": 0x60 + i for i in range(10)})
+    rows = []
+    for row in re.findall(r"\{([^{}]*)\}", body.split("{", 1)[1]):
+        rows.append([ord(t[1]) if t.startswith("'") else vk[t] for t in (x.strip() for x in row.split(",")) if t])
+    names = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "PLUS", "MINUS", "LSTICK", "RSTICK", "DPAD_UP", "DPAD_DOWN",
+             "DPAD_LEFT", "DPAD_RIGHT", "LS_LEFT", "LS_RIGHT", "LS_UP", "LS_DOWN", "RS_LEFT", "RS_RIGHT", "RS_UP",
+             "RS_DOWN"]                                   # sw_hid.c k_names order
+    assert dict(zip(names, rows)) == controls.DEFAULTS

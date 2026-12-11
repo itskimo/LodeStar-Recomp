@@ -106,8 +106,9 @@ If you clone the repository and want to build by hand instead, install these you
 
 ## Controls
 
-Default keyboard: A = Enter/Space/K, B = Backspace/L, X = I, Y = J, L = Q, R = E, ZL = 1, ZR = 3, + = Tab/P,
-− = M, left stick = WASD, d-pad = arrows, right stick = numpad 8/4/6/2. Everything can be rebound in the launcher.
+Default keyboard (one hand on W A S D, the other on the mouse): move = W A S D, camera = mouse, throw = left mouse,
+aim / focus = right mouse, talk = E, dodge = Space, crouch / back = C or Left Ctrl, item / Pokémon = F, ride = G,
+map = Tab, L / R = Q / R, d-pad = 1 2 3 4 (1 menu, 2 Pokédex). Everything can be rebound in the launcher.
 
 | Key | In the game window |
 |---|---|
