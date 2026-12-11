@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <math.h>
 #if defined(_WIN32)
 #include <windows.h>
 #endif
@@ -65,7 +66,7 @@ static const char *const k_names[K_COUNT] = {
     "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT", "LS_LEFT", "LS_RIGHT", "LS_UP", "LS_DOWN",
     "RS_LEFT", "RS_RIGHT", "RS_UP", "RS_DOWN"};
 static int k_map[K_COUNT][4] = {
-    {VK_RETURN, VK_SPACE, 'K'}, {VK_BACK, 'L'}, {'I'}, {'J'}, {'Q'}, {'E'}, {'1'}, {'3'},
+    {VK_RETURN, VK_SPACE, 'K'}, {VK_BACK, 'L'}, {'I'}, {'J'}, {'Q'}, {'E'}, {VK_RBUTTON, '1'}, {VK_LBUTTON, '3'},
     {VK_TAB, 'P'}, {'M'}, {VK_LSHIFT}, {'R'},
     {VK_UP}, {VK_DOWN}, {VK_LEFT}, {VK_RIGHT}, {'A'}, {'D'}, {'W'}, {'S'},
     {VK_NUMPAD4}, {VK_NUMPAD6}, {VK_NUMPAD8}, {VK_NUMPAD5, VK_NUMPAD2}};
@@ -85,7 +86,7 @@ static void keymap_load(void)
     static FILETIME seen;
     static int have_seen;
     static const int k_default[K_COUNT][4] = {
-        {VK_RETURN, VK_SPACE, 'K'}, {VK_BACK, 'L'}, {'I'}, {'J'}, {'Q'}, {'E'}, {'1'}, {'3'},
+        {VK_RETURN, VK_SPACE, 'K'}, {VK_BACK, 'L'}, {'I'}, {'J'}, {'Q'}, {'E'}, {VK_RBUTTON, '1'}, {VK_LBUTTON, '3'},
         {VK_TAB, 'P'}, {'M'}, {VK_LSHIFT}, {'R'},
         {VK_UP}, {VK_DOWN}, {VK_LEFT}, {VK_RIGHT}, {'A'}, {'D'}, {'W'}, {'S'},
         {VK_NUMPAD4}, {VK_NUMPAD6}, {VK_NUMPAD8}, {VK_NUMPAD5, VK_NUMPAD2}};
@@ -329,7 +330,7 @@ static const int k_order[K_COUNT] = {K_A, K_B, K_X, K_Y, K_L, K_R, K_ZL, K_ZR, K
                                      K_UP, K_DOWN, K_LEFT, K_RIGHT, K_LS_UP, K_LS_DOWN, K_LS_LEFT, K_LS_RIGHT,
                                      K_RS_UP, K_RS_DOWN, K_RS_LEFT, K_RS_RIGHT};
 static const int k_defaults[K_COUNT][4] = {
-    {VK_RETURN, VK_SPACE, 'K'}, {VK_BACK, 'L'}, {'I'}, {'J'}, {'Q'}, {'E'}, {'1'}, {'3'},
+    {VK_RETURN, VK_SPACE, 'K'}, {VK_BACK, 'L'}, {'I'}, {'J'}, {'Q'}, {'E'}, {VK_RBUTTON, '1'}, {VK_LBUTTON, '3'},
     {VK_TAB, 'P'}, {'M'}, {VK_LSHIFT}, {'R'},
     {VK_UP}, {VK_DOWN}, {VK_LEFT}, {VK_RIGHT}, {'A'}, {'D'}, {'W'}, {'S'},
     {VK_NUMPAD4}, {VK_NUMPAD6}, {VK_NUMPAD8}, {VK_NUMPAD5, VK_NUMPAD2}};
@@ -645,6 +646,47 @@ void sw_route_io(NpadState *s, u64 *b, int focused, int scripted)
     }
 }
 
+/* Keyboard movement (W A S D): a smooth stick instead of on / off.  The keys give a direction (the last pressed of
+ * two opposite keys wins; diagonals as long as straight lines); the keyboard's stick moves toward it - up to full in
+ * about 0.15 s, back to rest a little faster, and around through a turn instead of snapping.  A controller's left
+ * stick is kept while no movement key is held.  s = NULL: let go at once (focus lost). */
+#if defined(_WIN32)
+static void kb_move(NpadState *s)
+{
+    static double vx, vy;
+    static LARGE_INTEGER last, fq;
+    static int last_x, last_y;               /* the axis key pressed last: -1 / +1 */
+    static int was_l, was_r, was_u, was_d;
+    if (!s) { vx = vy = 0; last.QuadPart = 0; was_l = was_r = was_u = was_d = 0; return; }
+    if (!fq.QuadPart) QueryPerformanceFrequency(&fq);
+    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    double dt = last.QuadPart ? (double)(now.QuadPart - last.QuadPart) / (double)fq.QuadPart : 0;
+    last = now;
+    if (dt > 0.1) dt = 0.1;
+    int l = down(K_LS_LEFT), r = down(K_LS_RIGHT), u = down(K_LS_UP), d = down(K_LS_DOWN);
+    if (l && !was_l) last_x = -1;
+    if (r && !was_r) last_x = 1;
+    if (u && !was_u) last_y = 1;
+    if (d && !was_d) last_y = -1;
+    was_l = l, was_r = r, was_u = u, was_d = d;
+    double tx = l && r ? last_x : r ? 1 : l ? -1 : 0;
+    double ty = u && d ? last_y : u ? 1 : d ? -1 : 0;
+    if (tx && ty) { tx *= 0.70710678; ty *= 0.70710678; }
+    int held = tx != 0 || ty != 0;
+    if (!held && vx == 0 && vy == 0) return;  /* idle keyboard: the controller's stick stays */
+    /* exponential approach: 0.05 s time constant while a key is held (95 % in 0.15 s), 0.035 s to rest */
+    double tau = held ? 0.05 : 0.035;
+    double k = dt > 0 ? 1.0 - exp(-dt / tau) : 0;
+    vx += (tx - vx) * k;
+    vy += (ty - vy) * k;
+    if (!held && vx * vx + vy * vy < 0.0004) vx = vy = 0;
+    double m = sqrt(vx * vx + vy * vy);
+    if (m > 1) { vx /= m; vy /= m; }
+    s->lx = (int32_t)(vx * STICK_MAX);
+    s->ly = (int32_t)(vy * STICK_MAX);
+}
+#endif
+
 static void poll(NpadState *s);
 /* the software keyboard waits on a guest thread and the game may read no input meanwhile: its wait loop polls, so the
  * overlay keeps getting the controller (sw_menu_filter) */
@@ -689,14 +731,13 @@ static void poll(NpadState *s)
                                           NB_STICKL, NB_STICKR, NB_UP, NB_DOWN, NB_LEFT, NB_RIGHT};
         for (int a = 0; a <= K_RIGHT; a++)
             if (down(a)) b |= btn[a];
-        if (down(K_LS_LEFT)) s->lx = -STICK_MAX;
-        if (down(K_LS_RIGHT)) s->lx = STICK_MAX;
-        if (down(K_LS_UP)) s->ly = STICK_MAX;
-        if (down(K_LS_DOWN)) s->ly = -STICK_MAX;
+        kb_move(s);
         if (down(K_RS_LEFT)) s->rx = -STICK_MAX;
         if (down(K_RS_RIGHT)) s->rx = STICK_MAX;
         if (down(K_RS_UP)) s->ry = STICK_MAX;
         if (down(K_RS_DOWN)) s->ry = -STICK_MAX;
+    } else {
+        kb_move(NULL);                           /* no focus: the keyboard's stick lets go at once */
     }
     mouse_look(s, focused && !sw_menu_is_open());   /* the game menu: the camera does not turn behind it */
     {   void sw_route_io(NpadState *s, u64 *b, int focused, int scripted); sw_route_io(s, &b, focused, scripted); }

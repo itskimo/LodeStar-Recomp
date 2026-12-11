@@ -27,10 +27,11 @@ ACTIONS = [
 VK_RETURN, VK_SPACE, VK_BACK, VK_TAB, VK_SHIFT, VK_LSHIFT = 13, 32, 8, 9, 16, 0xA0
 VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN = 0x25, 0x26, 0x27, 0x28
 VK_NUMPAD = 0x60   # numpad 0..9 = 0x60..0x69
+VK_LBUTTON, VK_RBUTTON = 0x01, 0x02   # mouse buttons bind like keys (sw_hid.c)
 
 DEFAULTS: dict[str, list[int]] = {
     "A": [VK_RETURN, VK_SPACE, ord("K")], "B": [VK_BACK, ord("L")], "X": [ord("I")], "Y": [ord("J")],
-    "L": [ord("Q")], "R": [ord("E")], "ZL": [ord("1")], "ZR": [ord("3")],
+    "L": [ord("Q")], "R": [ord("E")], "ZL": [VK_RBUTTON, ord("1")], "ZR": [VK_LBUTTON, ord("3")],
     "PLUS": [VK_TAB, ord("P")], "MINUS": [ord("M")], "LSTICK": [VK_LSHIFT], "RSTICK": [ord("R")],
     "DPAD_UP": [VK_UP], "DPAD_DOWN": [VK_DOWN], "DPAD_LEFT": [VK_LEFT], "DPAD_RIGHT": [VK_RIGHT],
     "LS_UP": [ord("W")], "LS_DOWN": [ord("S")], "LS_LEFT": [ord("A")], "LS_RIGHT": [ord("D")],
