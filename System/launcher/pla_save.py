@@ -101,8 +101,63 @@ def keys_from_game(exefs_dir: Path, cache_dir: Path, sample: Path | None = None)
     depends on the game build; with a save to test against (sample) the right place is picked,
     or searched for once in a build this code does not know yet."""
     import json
-    nso = _load_main(exefs_dir, cache_dir)
     raw = sample.read_bytes() if sample is not None and sample.is_file() else None
+    fast = _cached_keys(exefs_dir, cache_dir, raw)
+    if fast is not None:
+        return fast
+    keys = _keys_from_nso(exefs_dir, cache_dir, raw, json)
+    if raw is not None:            # only constants a real save opened with are kept
+        _remember_keys(exefs_dir, cache_dir, keys)
+    return keys
+
+
+KEY_BYTES_CACHE = "save_keys_bytes.json"
+
+
+def _main_id(exefs_dir: Path) -> str | None:
+    """A cheap fingerprint of the game's main NSO: its module id (header bytes 0x40..0x60), size and time."""
+    try:
+        main = Path(exefs_dir) / "main"
+        st = main.stat()
+        with open(main, "rb") as f:
+            head = f.read(0x60)
+        return f"{head[0x40:0x60].hex()}-{st.st_size}-{st.st_mtime_ns}"
+    except OSError:
+        return None
+
+
+def _cached_keys(exefs_dir: Path, cache_dir: Path, raw: bytes | None) -> Keys | None:
+    """The constants kept from an earlier run for this exact main NSO, so opening a save does not unpack
+    the whole game binary again; checked against the save's hash when there is one."""
+    import json
+    mid = _main_id(exefs_dir)
+    try:
+        ent = json.loads((Path(cache_dir) / KEY_BYTES_CACHE).read_text()).get(mid) if mid else None
+        keys = Keys(bytes.fromhex(ent["pad"]), bytes.fromhex(ent["intro"]), bytes.fromhex(ent["outro"]))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if raw is not None and len(raw) > 0x20 and _hash(keys, raw[:-0x20]) != raw[-0x20:]:
+        return None
+    return keys
+
+
+def _remember_keys(exefs_dir: Path, cache_dir: Path, keys: Keys) -> None:
+    import json
+    mid = _main_id(exefs_dir)
+    if not mid:
+        return
+    path = Path(cache_dir) / KEY_BYTES_CACHE
+    try:
+        data = json.loads(path.read_text()) if path.is_file() else {}
+        data[mid] = {"pad": keys.pad.hex(), "intro": keys.intro.hex(), "outro": keys.outro.hex()}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=1))
+    except (OSError, ValueError):
+        pass
+
+
+def _keys_from_nso(exefs_dir: Path, cache_dir: Path, raw: bytes | None, json) -> Keys:
+    nso = _load_main(exefs_dir, cache_dir)
     cache = Path(cache_dir) / KEYS_CACHE
     try:
         known = json.loads(cache.read_text()).get(nso.module_id_hex)
@@ -166,6 +221,41 @@ class XorShift:
         return bytes(self.byte() for _ in range(n))
 
 
+_KS_CACHE: dict[int, bytes] = {}
+
+
+def keystream(key: int, n: int) -> bytes:
+    """The first n bytes of a block's keystream (the same bytes XorShift(key).bytes(n) gives), made a word at a
+    time and kept per key: decrypting and re-encrypting a save use the same streams."""
+    ks = _KS_CACHE.get(key)
+    if ks is not None and len(ks) >= n:
+        return ks[:n]
+    s = key & 0xFFFFFFFF
+    for _ in range(bin(s).count("1")):
+        s ^= (s << 2) & 0xFFFFFFFF
+        s ^= s >> 15
+        s ^= (s << 13) & 0xFFFFFFFF
+    words = [0] * ((n + 3) // 4)
+    for i in range(len(words)):
+        words[i] = s
+        s ^= (s << 2) & 0xFFFFFFFF
+        s ^= s >> 15
+        s ^= (s << 13) & 0xFFFFFFFF
+    ks = struct.pack(f"<{len(words)}I", *words)
+    if len(_KS_CACHE) > 4096:
+        _KS_CACHE.clear()
+    _KS_CACHE[key] = ks
+    return ks[:n]
+
+
+def _xor(a: bytes, b: bytes) -> bytes:
+    """a XOR b (b at least as long as a), as one big-integer operation."""
+    n = len(a)
+    if n == 0:
+        return b""
+    return (int.from_bytes(a, "little") ^ int.from_bytes(b[:n], "little")).to_bytes(n, "little")
+
+
 @dataclass
 class Block:
     key: int
@@ -191,12 +281,15 @@ class Block:
 
 
 def _xor_pad(data: bytes, pad: bytes) -> bytes:
-    p = (pad * (len(data) // len(pad) + 1))[:len(data)]
-    return bytes(a ^ b for a, b in zip(data, p))
+    return _xor(data, pad * (len(data) // len(pad) + 1))
 
 
 def _hash(keys: Keys, enc_body: bytes) -> bytes:
     return hashlib.sha256(keys.intro + enc_body + keys.outro).digest()
+
+
+def _elem_size(sub: int) -> int:
+    return 1 if sub in (T_BOOL_FALSE, T_BOOL_TRUE, T_BOOL3) else SIZES.get(sub, 0)
 
 
 def decrypt(raw: bytes, keys: Keys) -> list[Block]:
@@ -204,54 +297,54 @@ def decrypt(raw: bytes, keys: Keys) -> list[Block]:
     if _hash(keys, body) != h:
         raise ValueError("not a Legends: Arceus save, or damaged (hash mismatch)")
     plain = _xor_pad(body, keys.pad)
-    blocks, o = [], 0
-    while o < len(plain):
-        key = struct.unpack_from("<I", plain, o)[0]
+    blocks, o, end = [], 0, len(plain)
+    unpack = struct.unpack_from
+    while o < end:
+        key = unpack("<I", plain, o)[0]
         o += 4
-        x = XorShift(key)
-        t = plain[o] ^ x.byte()
-        o += 1
+        head = _xor(plain[o:o + 6], keystream(key, 6))      # type, then a size/count and an array's sub-type
+        t = head[0]
         if t in (T_BOOL_FALSE, T_BOOL_TRUE, T_BOOL3):
             blocks.append(Block(key, t))
-        elif t == T_OBJECT:
-            n = struct.unpack_from("<I", bytes(b ^ x.byte() for b in plain[o:o + 4]))[0]
-            o += 4
-            blocks.append(Block(key, t, bytes(b ^ x.byte() for b in plain[o:o + n])))
-            o += n
-        elif t == T_ARRAY:
-            n = struct.unpack_from("<I", bytes(b ^ x.byte() for b in plain[o:o + 4]))[0]
-            o += 4
-            sub = plain[o] ^ x.byte()
             o += 1
-            size = n * (1 if sub in (T_BOOL_FALSE, T_BOOL_TRUE, T_BOOL3) else SIZES.get(sub, 0))
+        elif t == T_OBJECT:
+            n = unpack("<I", head, 1)[0]
+            ks = keystream(key, 5 + n)
+            blocks.append(Block(key, t, _xor(plain[o + 5:o + 5 + n], ks[5:])))
+            o += 5 + n
+        elif t == T_ARRAY:
+            n, sub = unpack("<I", head, 1)[0], head[5]
             if sub not in SIZES and sub not in (T_BOOL_FALSE, T_BOOL_TRUE, T_BOOL3):
-                raise ValueError(f"block {key:08X}: unknown array element type {sub} at {o:#x}")
-            blocks.append(Block(key, t, bytes(b ^ x.byte() for b in plain[o:o + size]), sub))
-            o += size
+                raise ValueError(f"block {key:08X}: unknown array element type {sub} at {o + 5:#x}")
+            size = n * _elem_size(sub)
+            ks = keystream(key, 6 + size)
+            blocks.append(Block(key, t, _xor(plain[o + 6:o + 6 + size], ks[6:]), sub))
+            o += 6 + size
         elif t in SIZES:
             n = SIZES[t]
-            blocks.append(Block(key, t, bytes(b ^ x.byte() for b in plain[o:o + n])))
-            o += n
+            blocks.append(Block(key, t, _xor(plain[o + 1:o + 1 + n], keystream(key, 1 + n)[1:])))
+            o += 1 + n
         else:
-            raise ValueError(f"block {key:08X}: unknown type {t} at {o - 1:#x}")
-    if o != len(plain):
-        raise ValueError(f"blocks end at {o:#x}, data at {len(plain):#x}")
+            raise ValueError(f"block {key:08X}: unknown type {t} at {o:#x}")
+        if o > end:
+            raise ValueError(f"block {key:08X} runs past the end of the data")
+    if o != end:
+        raise ValueError(f"blocks end at {o:#x}, data at {end:#x}")
     return blocks
 
 
 def encrypt(blocks: list[Block], keys: Keys) -> bytes:
-    out = bytearray()
+    parts = []
     for b in blocks:
-        out += struct.pack("<I", b.key)
-        x = XorShift(b.key)
-        enc = lambda bs: bytes(c ^ x.byte() for c in bs)
-        out += enc(bytes([b.type]))
         if b.type == T_OBJECT:
-            out += enc(struct.pack("<I", len(b.data))) + enc(b.data)
+            plain = bytes([b.type]) + struct.pack("<I", len(b.data)) + b.data
         elif b.type == T_ARRAY:
-            es = 1 if b.sub in (T_BOOL_FALSE, T_BOOL_TRUE, T_BOOL3) else SIZES[b.sub]
-            out += enc(struct.pack("<I", len(b.data) // es)) + enc(bytes([b.sub])) + enc(b.data)
+            plain = bytes([b.type]) + struct.pack("<I", len(b.data) // _elem_size(b.sub)) + bytes([b.sub]) + b.data
         elif b.type in SIZES:
-            out += enc(b.data)
-    body = _xor_pad(bytes(out), keys.pad)
+            plain = bytes([b.type]) + b.data
+        else:
+            plain = bytes([b.type])
+        parts.append(struct.pack("<I", b.key))
+        parts.append(_xor(plain, keystream(b.key, len(plain))))
+    body = _xor_pad(b"".join(parts), keys.pad)
     return body + _hash(keys, body)

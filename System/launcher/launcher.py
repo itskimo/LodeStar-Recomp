@@ -2873,9 +2873,9 @@ class LauncherApp:
             save_editor.SaveEditor(win, COLORS, self.root_dir, busy)
 
         label(more, "Cheats", size=12, weight=600).pack(anchor="w", pady=(P["md"], 0))
-        label(more, "Money, merit points, satchel, ranks, story/area/ride unlocks, team editor (level, shiny, "
-              "alpha, nature, perfect IVs), items x999. Edits the game's save; Save Current keeps it in the "
-              "library.", size=9, muted=True, wrap=700).pack(anchor="w", pady=(2, 4))
+        label(more, "Move the story forward to any point, open areas, camps and rides, money, merit points, "
+              "satchel, ranks, team editor (level, shiny, alpha, nature, perfect IVs), items x999 and every "
+              "flag of the game by name. Edits the game's save; Save Current keeps it in the library.", size=9, muted=True, wrap=700).pack(anchor="w", pady=(2, 4))
         bottom = tk.Frame(frame, bg=c["card"])
         bottom.pack(fill="x", pady=(P["sm"], 0))
         ui.PillButton(bottom, "Save editor & cheats…", open_editor, kind="ghost", size="sm").pack(side="left")
