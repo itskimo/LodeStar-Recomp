@@ -362,3 +362,40 @@ class ImportDumpTests(unittest.TestCase):
         self.assertEqual({p.name for p in self.L.game_copies(self.root, inside)
                           if not p.name.startswith("_old_")}, set())
         self.assertTrue((self.dump / "exefs/main").is_file())     # the player's folder is untouched
+
+
+class LookSettingsTests(unittest.TestCase):
+    """Settings from before colour / UI themes keep their look; every colour theme has every token."""
+
+    def setUp(self):
+        import json
+        import launcher.launcher as LL
+        self.L, self.json = LL, json
+        self.root = Path(tempfile.mkdtemp())
+        self._orig = LL._project_root
+        LL._project_root = lambda: self.root
+        (self.root / LL.SETTINGS_FILE).parent.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        import shutil
+        self.L._project_root = self._orig
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def load(self, saved: dict) -> dict:
+        (self.root / self.L.SETTINGS_FILE).write_text(self.json.dumps(saved), encoding="utf-8")
+        return self.L._load_settings()
+
+    def test_old_themes(self):
+        s = self.load({"theme": "Hisui paper"})
+        self.assertEqual((s["theme"], s["color_theme"], s["ui_theme"]), ("Light", "Hisui", "Classic"))
+        s = self.load({"theme": "Dark"})                         # the old dark look was the blue one
+        self.assertEqual((s["theme"], s["color_theme"]), ("Dark", "Galaxy"))
+        s = self.load({"theme": "Dark", "color_theme": "Mirelands", "ui_theme": "Hero"})
+        self.assertEqual((s["color_theme"], s["ui_theme"]), ("Mirelands", "Hero"))
+
+    def test_palettes_complete(self):
+        ui = self.L.ui
+        for name in ui.COLOR_THEMES:
+            for dark in (False, True):
+                self.assertEqual(set(ui.palette(name, dark)), set(ui.PAPER), (name, dark))
+        self.assertIs(ui.palette("nope", True), ui.palette("Hisui", True))

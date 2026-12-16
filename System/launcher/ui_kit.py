@@ -41,10 +41,16 @@ DARK = {   # the launcher's original dark look (blue accent on blue-grey surface
 }
 
 
-def set_theme(name: str) -> None:
-    """'paper' (Hisui paper, default) or 'dark'.  Changes T in place: call before building widgets."""
+def set_theme(name: str, style: str = "Hisui") -> None:
+    """name 'paper' (light, default) or 'dark', in one of COLOR_THEMES.  Changes T in place: call before building
+    widgets."""
     T.clear()
-    T.update(DARK if name == "dark" else PAPER)
+    T.update(palette(style, name == "dark"))
+
+
+def palette(style: str, dark: bool) -> dict:
+    """The tokens of a colour theme (unknown names: Hisui), light or dark."""
+    return STYLES.get(style, STYLES["Hisui"])[1 if dark else 0]
 
 
 SPACE = {"xs": 4, "sm": 8, "md": 12, "base": 16, "lg": 20, "xl": 24, "xxl": 32}
@@ -108,6 +114,41 @@ def mix(a: str, b: str, t: float) -> str:
     pa = [int(a[i:i + 2], 16) for i in (1, 3, 5)]
     pb = [int(b[i:i + 2], 16) for i in (1, 3, 5)]
     return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(pa, pb))
+
+
+def _style(base: dict, page, canvas, fill, hairline, ink, muted, primary, on_primary, gold) -> dict:
+    """A colour theme from its 9 main colours; the rest is blended from them, the status colours (danger,
+    warning, success) come from base (PAPER for a light one, DARK for a dark one)."""
+    dark = base is DARK
+    return {**base, "page": page, "canvas": canvas, "pearl": mix(page, canvas, 0.5), "parchment": fill,
+            "track": mix(fill, ink, 0.08), "knob": mix(fill, ink, 0.18) if dark else mix(canvas, "#ffffff", 0.5),
+            "hairline": hairline, "dividerSoft": mix(hairline, canvas, 0.5),
+            "ink": ink, "inkMuted80": mix(ink, muted, 0.5), "inkMuted48": muted,
+            "primary": primary, "primaryHover": mix(primary, "#ffffff", 0.12),
+            "primarySoft": mix(canvas, primary, 0.25 if dark else 0.15), "onPrimary": on_primary,
+            "gold": gold, "goldHover": mix(gold, "#ffffff", 0.12), "goldSoft": mix(canvas, gold, 0.2),
+            "goldText": mix(gold, "#ffffff", 0.12) if dark else mix(gold, ink, 0.3)}
+
+
+STYLES = {   # name: (light, dark)
+    "Hisui": (PAPER, _style(DARK, "#15171f", "#1e212b", "#2a2e3a", "#3a3524", "#f1e9d6", "#b8ab8e", "#d4b06a",
+                            "#1a1a1a", "#c9a45c")),
+    "Galaxy": (_style(PAPER, "#f4f6fa", "#ffffff", "#e6eaf1", "#d6dce6", "#14171c", "#5a6270", "#1f6fe0",
+                      "#ffffff", "#b08a3e"), DARK),
+    "Fieldlands": (_style(PAPER, "#e8ecdf", "#f8faf3", "#dde4cf", "#c6d0b2", "#1f2a1c", "#4d5a45", "#3f6b35",
+                          "#f8faf3", "#a5822f"),
+                   _style(DARK, "#141a14", "#1c241c", "#283228", "#2f3a2e", "#e9efe2", "#a3b098", "#7fb069",
+                          "#10160f", "#c8a85a")),
+    "Mirelands": (_style(PAPER, "#efe3dc", "#fbf5f1", "#e8d6cc", "#d6bcae", "#2c1e1a", "#5e4740", "#8f2f2a",
+                         "#fbf5f1", "#a87a32"),
+                  _style(DARK, "#1a1414", "#251c1c", "#332626", "#3d2d2b", "#f3e7e3", "#b9a19b", "#e0685a",
+                         "#1a1010", "#d0a35c")),
+    "Alabaster": (_style(PAPER, "#e9eff2", "#fafcfd", "#dce6eb", "#c6d4db", "#17242b", "#4a5a63", "#1f6f7f",
+                         "#fafcfd", "#9a7f3c"),
+                  _style(DARK, "#10171b", "#182227", "#233038", "#2a3940", "#e6f0f4", "#9fb2bb", "#5cc3d4",
+                         "#0b1417", "#c7ab6a")),
+}
+COLOR_THEMES = tuple(STYLES)
 
 
 def ease_out(t: float) -> float:
@@ -290,6 +331,41 @@ class Segmented(tk.Canvas):
             on = abs(self._pos.value - i) < 0.5
             self.create_text(2 + seg * i + seg / 2, h / 2, text=name, font=F(11, 600 if on else 400),
                              fill=T["ink"] if on else T["inkMuted48"])
+
+
+class NavList(tk.Frame):
+    """Vertical tabs (the Sidebar and Journal layouts), with Segmented's API: index, select(i, notify).
+    serif: journal type (H) and a gold marker on the chosen row."""
+
+    def __init__(self, parent, items: list[str], on_change, bg: str | None = None, serif: bool = False):
+        self._bg = bg or T["canvas"]
+        super().__init__(parent, bg=self._bg)
+        self.items, self.on_change, self.index, self._serif = items, on_change, 0, serif
+        self._rows = []
+        for i, name in enumerate(items):
+            lb = tk.Label(self, anchor="w", padx=SPACE["md"], pady=SPACE["sm"] + 1, cursor="hand2")
+            lb.pack(fill="x", pady=1)
+            lb.bind("<ButtonRelease-1>", lambda _e, i=i: self.select(i))
+            self._rows.append(lb)
+        self._paint()
+
+    def select(self, i: int, notify: bool = True) -> None:
+        if i == self.index and notify:
+            return
+        self.index = i
+        self._paint()
+        if notify:
+            self.on_change(i)
+
+    def _paint(self) -> None:
+        for i, (lb, name) in enumerate(zip(self._rows, self.items)):
+            on = i == self.index
+            if self._serif:
+                lb.configure(text=("▸  " if on else "    ") + name, font=H(14, on), bg=self._bg,
+                             fg=T["primary"] if on else T["ink"])
+            else:
+                lb.configure(text=name, font=F(12, 600 if on else 400), bg=T["primarySoft"] if on else self._bg,
+                             fg=T["primary"] if on else T["ink"])
 
 
 # ---- surfaces ------------------------------------------------------------------------------

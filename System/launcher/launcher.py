@@ -577,7 +577,9 @@ def built_game_version(gen_dir: Path) -> tuple[str, str]:
     return "", ""
 
 
-THEMES = ("Hisui paper", "Dark")
+THEMES = ("Light", "Dark")                     # light / dark, in each colour theme
+COLOR_THEMES = ui.COLOR_THEMES
+UI_THEMES = ("Classic", "Sidebar", "Hero", "Journal")   # the main window's layout
 
 
 def _load_settings() -> dict:
@@ -592,7 +594,7 @@ def _load_settings() -> dict:
                 # sound
                 "audio_on": True, "audio_volume": 100,
                 # look
-                "theme": THEMES[0],
+                "theme": THEMES[0], "color_theme": COLOR_THEMES[0], "ui_theme": UI_THEMES[0],
                 # extra diagnostics
                 "ipc_log": False, "romfs_log": False, "oq_force": False, "peek": "", "watch": "",
                 # launcher behaviour
@@ -600,9 +602,14 @@ def _load_settings() -> dict:
                 "max_log_lines": "20000", "keep_logs": "60"}
     path = _project_root() / SETTINGS_FILE
     try:
-        defaults.update(json.loads(path.read_text(encoding="utf-8")))
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        defaults.update(saved)
     except (OSError, json.JSONDecodeError):
-        pass
+        saved = {}
+    if defaults["theme"] not in THEMES:          # before 0.1.7 the light theme was "Hisui paper"
+        defaults["theme"] = THEMES[0]
+    if defaults["theme"] == "Dark" and "color_theme" not in saved:   # ... and Dark the blue look: Galaxy
+        defaults["color_theme"] = "Galaxy"
     return defaults
 
 
@@ -1129,7 +1136,7 @@ class LauncherApp:
     # -- look: theme, logo, the swipe between themes -------------------------------------------
     def _apply_theme(self) -> None:
         """ui_kit tokens + COLORS for the chosen theme, and the Windows title bar to match."""
-        ui.set_theme("dark" if self.settings.get("theme") == "Dark" else "paper")
+        ui.set_theme("dark" if self.settings.get("theme") == "Dark" else "paper", self.settings.get("color_theme"))
         COLORS.update(_colors())
         self._title_bar()
 
@@ -1198,18 +1205,20 @@ class LauncherApp:
         return lb
 
     def toggle_theme(self) -> None:
-        self.switch_theme("Dark" if self.settings.get("theme") != "Dark" else THEMES[0])
+        self.switch_theme(theme="Dark" if self.settings.get("theme") != "Dark" else THEMES[0])
 
-    def switch_theme(self, name: str) -> None:
+    def switch_theme(self, **look) -> None:
         """Change the theme live with a clean wipe from left to right.  A picture of the window as it was sits in a
         borderless window exactly on top of it; the launcher is rebuilt in the new theme underneath; then the
         picture window's visible area (its window region) is cut from the left, uncovering the real new launcher
         behind one thin gold line.  The picture never moves (moving the window and its picture each frame made the
-        old side jitter), and nothing in the launcher repaints."""
-        if name not in THEMES or name == self.settings.get("theme") or getattr(self, "_swiping", False):
+        old side jitter), and nothing in the launcher repaints.  look: theme (light / dark), color_theme, ui_theme."""
+        allowed = {"theme": THEMES, "color_theme": COLOR_THEMES, "ui_theme": UI_THEMES}
+        look = {k: v for k, v in look.items() if v in allowed.get(k, ()) and v != self.settings.get(k)}
+        if not look or getattr(self, "_swiping", False):
             return
         self._swiping = True
-        self.settings["theme"] = name
+        self.settings.update(look)
         self._store_settings()
         anim = bool(self.settings.get("animations", True))
         shot = ui.snapshot(self.root) if anim else None
@@ -1232,7 +1241,7 @@ class LauncherApp:
         cv.place(x=0, y=0, width=W, height=H)
         img = cv.create_image(0, 0, image=shot, anchor="nw")
         cv.image = shot
-        new = ui.DARK if name == "Dark" else ui.PAPER
+        new = ui.palette(self.settings["color_theme"], self.settings["theme"] == "Dark")
         line = cv.create_rectangle(0, 0, 2, H, fill=new["gold"], width=0)
         ov.deiconify()
         ov.lift()
@@ -1524,11 +1533,96 @@ class LauncherApp:
 
     # -- layout --------------------------------------------------------------
     def _build_ui(self) -> None:
-        c, t, P = COLORS, ui.T, ui.SPACE
+        """The main window in the chosen UI theme (layout).  Every layout makes the widgets the logic uses:
+        status_lbl, hero (hint, task, Play / Update / Stop, bar), seg (the four tabs), tab_row, panels."""
+        layout = self.settings.get("ui_theme")
+        if layout in ("Sidebar", "Journal"):
+            self._ui_sidebar(journal=layout == "Journal")
+        elif layout == "Hero":
+            self._ui_hero()
+        else:
+            self._ui_classic()
+
+    def _status(self, parent, bg: str, uninstall: bool = True) -> tk.Frame:
+        """The status pill, and Uninstall (red) right under it."""
+        self.status_var = tk.StringVar(value="Ready")
+        col = tk.Frame(parent, bg=bg)
+        self.status_lbl = ui.StatusPill(col, bg=bg)
+        self.status_lbl.pack(anchor="e")
+        if uninstall:
+            ui.PillButton(col, "Uninstall", lambda: self.on_uninstall(self.root), kind="dangerFill", size="sm",
+                          bg=bg).pack(anchor="e", pady=(ui.SPACE["xs"], 0))
+        self.status_lbl.set("Ready", "good")
+        return col
+
+    def _look_buttons(self, parent, bg: str) -> None:
+        """Right to left after the status: settings (gear), light / dark switch."""
+        P = ui.SPACE
+        dark = self.settings.get("theme") == "Dark"
+        ui.PillButton(parent, "⚙", self.on_options, kind="secondary", size="sm", width=40,
+                      bg=bg).pack(side="right", anchor="n", pady=(7, 0), padx=(0, P["sm"]))
+        ui.PillButton(parent, "☀  Light" if dark else "☾  Dark", self.toggle_theme, kind="secondary", size="sm",
+                      bg=bg).pack(side="right", anchor="n", pady=(7, 0), padx=(0, P["xs"]))
+
+    def _hero_card(self, page, fill: str | None = None, hint_font=None, pad: int | None = None,
+                   above=None) -> None:
+        """self.hero: what to do next, the big actions, progress.  above(body, bg) adds lines on top."""
+        c, P = COLORS, ui.SPACE
+        self.hero = ui.Card(page, bg=c["bg"], pad=pad or P["xl"], radius=ui.RADIUS["xl"], fill=fill)
+        self.hero.pack(fill="x", pady=(P["lg"], 0))
+        h, bg = self.hero.body, fill or c["card"]
+        if above:
+            above(h, bg)
+        row = tk.Frame(h, bg=bg)
+        row.pack(fill="x")
+        left = tk.Frame(row, bg=bg)
+        left.pack(side="left", fill="x", expand=True)
+        self.hint_var = tk.StringVar()
+        tk.Label(left, textvariable=self.hint_var, font=hint_font or ui.F(18, 700), bg=bg, fg=c["text"],
+                 anchor="w").pack(anchor="w")
+        self.task_var = tk.StringVar(value="Nothing running")
+        self._label(left, self.task_var, size=10, muted=True, bg=bg).pack(anchor="w", pady=(2, 0))
+        btns = tk.Frame(row, bg=bg)
+        btns.pack(side="right")
+        self.btn_play = ui.PillButton(btns, "Play", self.on_play, kind="primary", size="lg", bg=bg)
+        self.btn_play.pack(side="left")
+        # shown only when GitHub has a newer release (updater.py): "Update launcher" / "Update & rebuild" / ...
+        self.btn_update = ui.PillButton(btns, "Update", self.on_update, kind="secondary", size="lg", bg=bg)
+        self.update_info: dict | None = None
+        self.btn_stop = ui.PillButton(btns, "Stop", self.on_stop, kind="danger", size="lg", bg=bg)
+        self.btn_stop.pack(side="left", padx=(P["sm"], 0))
+        self.btn_stop.configure(state="disabled")
+        self.bar = ui.PillBar(h, maximum=1000, bg=bg)
+        self.bar.pack(fill="x", pady=(P["lg"], P["sm"]))
+        foot = tk.Frame(h, bg=bg)
+        foot.pack(fill="x")
+        self.detail_var = tk.StringVar()
+        self._label(foot, self.detail_var, size=9, muted=True, bg=bg).pack(side="left")
+        self._label(foot, text="F5 Update (when there is one)  ·  F6 Play  ·  Esc Stop  ·  F11 Fullscreen  ·  Ctrl+1…4 tabs",
+                    size=9, muted=True, bg=bg).pack(side="right")
+
+    def _panels(self, page, gap: int = 0) -> None:
+        """The four tab panels (self.tab_row must exist: the Build tab puts its switch on it) and the footer."""
+        c, P = COLORS, ui.SPACE
+        holder = tk.Frame(page, bg=c["bg"])
+        holder.pack(fill="both", expand=True, pady=(gap, 0))
+        self.panels = [tk.Frame(holder, bg=c["bg"]) for _ in range(4)]
+        self._build_overview(self.panels[0])
+        self._build_build(self.panels[1])
+        self._build_log(self.panels[2])
+        # Mods tab (launcher/mods_ui.py): built when first shown, only with working ExeFS + RomFS
+        self.mods_panel = mods_ui.ModsPanel(self.panels[3], self.root_dir, self.exe, COLORS,
+                                            lambda: game_files_check(self.root_dir), exefs=_resolve_exefs)
+        self.panels[0].place(x=0, y=0, relwidth=1, relheight=1)
+        self.footer_var = tk.StringVar()
+        tk.Label(page, textvariable=self.footer_var, font=ui.F(9), bg=c["bg"], fg=c["muted"],
+                 anchor="w").pack(fill="x", pady=(P["sm"], 0))
+
+    def _ui_classic(self) -> None:
+        """Header, the Play card, a segmented tab switch, the panels."""
+        c, P = COLORS, ui.SPACE
         page = tk.Frame(self.root, bg=c["bg"])
         page.pack(fill="both", expand=True, padx=P["xxl"], pady=(P["xl"], P["base"]))
-
-        # header: large title, quiet subtitle, status pill
         top = tk.Frame(page, bg=c["bg"])
         top.pack(fill="x")
         mark = self._logo(top, 64, c["bg"])
@@ -1539,72 +1633,101 @@ class LauncherApp:
         tk.Label(titles, text="LodeStar", font=ui.F(24, 700), bg=c["bg"], fg=c["text"]).pack(anchor="w")
         tk.Label(titles, text="Native PC build of Pokémon Legends: Arceus  ·  by Kimo", font=ui.F(10), bg=c["bg"],
                  fg=c["muted"]).pack(anchor="w")
-        self.status_var = tk.StringVar(value="Ready")
-        status_col = tk.Frame(top, bg=c["bg"])                 # the status pill, and Uninstall (red) right under it
-        status_col.pack(side="right", anchor="n", pady=(6, 0))
-        self.status_lbl = ui.StatusPill(status_col, bg=c["bg"])
-        self.status_lbl.pack(anchor="e")
-        ui.PillButton(status_col, "Uninstall", lambda: self.on_uninstall(self.root), kind="dangerFill", size="sm",
-                      bg=c["bg"]).pack(anchor="e", pady=(P["xs"], 0))
-        self.status_lbl.set("Ready", "good")
-        dark = self.settings.get("theme") == "Dark"
-        # right to left: status pill, settings (gear), light / dark switch
-        ui.PillButton(top, "⚙", self.on_options, kind="secondary", size="sm", width=40,
-                      bg=c["bg"]).pack(side="right", anchor="n", pady=(7, 0), padx=(0, P["sm"]))
-        ui.PillButton(top, "☀  Light" if dark else "☾  Dark", self.toggle_theme, kind="secondary", size="sm",
-                      bg=c["bg"]).pack(side="right", anchor="n", pady=(7, 0), padx=(0, P["xs"]))
-
-        # hero: what to do next, the big actions, progress
-        self.hero = ui.Card(page, bg=c["bg"], pad=P["xl"], radius=ui.RADIUS["xl"])
-        self.hero.pack(fill="x", pady=(P["lg"], 0))
-        h = self.hero.body
-        row = tk.Frame(h, bg=c["card"])
-        row.pack(fill="x")
-        left = tk.Frame(row, bg=c["card"])
-        left.pack(side="left", fill="x", expand=True)
-        self.hint_var = tk.StringVar()
-        self._label(left, self.hint_var, size=18, weight=700).pack(anchor="w")
-        self.task_var = tk.StringVar(value="Nothing running")
-        self._label(left, self.task_var, size=10, muted=True).pack(anchor="w", pady=(2, 0))
-        btns = tk.Frame(row, bg=c["card"])
-        btns.pack(side="right")
-        self.btn_play = ui.PillButton(btns, "Play", self.on_play, kind="primary", size="lg")
-        self.btn_play.pack(side="left")
-        # shown only when GitHub has a newer release (updater.py): "Update launcher" / "Update & rebuild" / ...
-        self.btn_update = ui.PillButton(btns, "Update", self.on_update, kind="secondary", size="lg")
-        self.update_info: dict | None = None
-        self.btn_stop = ui.PillButton(btns, "Stop", self.on_stop, kind="danger", size="lg")
-        self.btn_stop.pack(side="left", padx=(P["sm"], 0))
-        self.btn_stop.configure(state="disabled")
-        self.bar = ui.PillBar(h, maximum=1000, bg=c["card"])
-        self.bar.pack(fill="x", pady=(P["lg"], P["sm"]))
-        foot = tk.Frame(h, bg=c["card"])
-        foot.pack(fill="x")
-        self.detail_var = tk.StringVar()
-        self._label(foot, self.detail_var, size=9, muted=True).pack(side="left")
-        self._label(foot, text="F5 Update (when there is one)  ·  F6 Play  ·  Esc Stop  ·  F11 Fullscreen  ·  Ctrl+1…4 tabs", size=9,
-                    muted=True).pack(side="right")
-
-        # tabs
+        self._status(top, c["bg"]).pack(side="right", anchor="n", pady=(6, 0))
+        self._look_buttons(top, c["bg"])
+        self._hero_card(page)
         self.tab_row = tk.Frame(page, bg=c["bg"])
         self.tab_row.pack(fill="x", pady=(P["lg"], P["md"]))
         self.seg = ui.Segmented(self.tab_row, ["Overview", "Build", "Log", "Mods"], self._show_panel, bg=c["bg"],
                                 width=480)
         self.seg.pack()
-        holder = tk.Frame(page, bg=c["bg"])
-        holder.pack(fill="both", expand=True)
-        self.panels = [tk.Frame(holder, bg=c["bg"]) for _ in range(4)]
-        self._build_overview(self.panels[0])
-        self._build_build(self.panels[1])
-        self._build_log(self.panels[2])
-        # Mods tab (launcher/mods_ui.py): built when first shown, only with working ExeFS + RomFS
-        self.mods_panel = mods_ui.ModsPanel(self.panels[3], self.root_dir, self.exe, COLORS,
-                                            lambda: game_files_check(self.root_dir), exefs=_resolve_exefs)
-        self.panels[0].place(x=0, y=0, relwidth=1, relheight=1)
+        self._panels(page)
 
-        self.footer_var = tk.StringVar()
-        tk.Label(page, textvariable=self.footer_var, font=ui.F(9), bg=c["bg"], fg=c["muted"],
-                 anchor="w").pack(fill="x", pady=(P["sm"], 0))
+    def _ui_hero(self) -> None:
+        """A slim top bar, then a big tinted Play banner; the tabs on the right above the panels."""
+        c, P = COLORS, ui.SPACE
+        page = tk.Frame(self.root, bg=c["bg"])
+        page.pack(fill="both", expand=True, padx=P["xxl"], pady=(P["lg"], P["base"]))
+        top = tk.Frame(page, bg=c["bg"])
+        top.pack(fill="x")
+        mark = self._logo(top, 32, c["bg"])
+        if mark:
+            mark.pack(side="left", padx=(0, P["sm"]), anchor="n", pady=(4, 0))
+        tk.Label(top, text="LodeStar", font=ui.F(15, 700), bg=c["bg"], fg=c["text"]).pack(side="left", anchor="n",
+                                                                                          pady=(6, 0))
+        tk.Label(top, text=f"  {updater.current_version(self.root_dir)}  ·  by Kimo", font=ui.F(10), bg=c["bg"],
+                 fg=c["muted"]).pack(side="left", anchor="n", pady=(10, 0))
+        self._status(top, c["bg"]).pack(side="right", anchor="n", pady=(6, 0))
+        self._look_buttons(top, c["bg"])
+
+        def tagline(h, bg):
+            tk.Label(h, text="NATIVE PC BUILD OF POKÉMON LEGENDS: ARCEUS", font=ui.F(9, 700), bg=bg,
+                     fg=ui.T["goldText"]).pack(anchor="w", pady=(0, P["xs"]))
+        self._hero_card(page, fill=ui.mix(c["card"], c["accent"], 0.10), hint_font=ui.F(30, 700), pad=P["xxl"],
+                        above=tagline)
+        self.tab_row = tk.Frame(page, bg=c["bg"])
+        self.tab_row.pack(fill="x", pady=(P["lg"], P["md"]))
+        self.seg = ui.Segmented(self.tab_row, ["Overview", "Build", "Log", "Mods"], self._show_panel, bg=c["bg"],
+                                width=400)
+        self.seg.pack(side="right")
+        self._panels(page)
+
+    def _ui_sidebar(self, journal: bool = False) -> None:
+        """Sidebar: the tabs and the quick actions in a column on the left.  Journal: the same column as a field
+        journal (serif menu with a gold marker, gold rules)."""
+        c, P, t = COLORS, ui.SPACE, ui.T
+        card = c["card"]
+        side = tk.Frame(self.root, bg=card, width=290 if journal else 240)
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        tk.Frame(self.root, bg=t["gold"] if journal else c["border"], width=1).pack(side="left", fill="y")
+        inner = tk.Frame(side, bg=card)
+        inner.pack(fill="both", expand=True, padx=P["lg"], pady=(P["xl"], P["lg"]))
+        head = tk.Frame(inner, bg=card)
+        head.pack(fill="x")
+        mark = self._logo(head, 48 if journal else 40, card)
+        if mark:
+            mark.pack(side="left", padx=(0, P["md"]))
+        titles = tk.Frame(head, bg=card)
+        titles.pack(side="left")
+        tk.Label(titles, text="LodeStar", font=ui.H(22) if journal else ui.F(18, 700), bg=card,
+                 fg=c["text"]).pack(anchor="w")
+        tk.Label(titles, text=f"{updater.current_version(self.root_dir)}  ·  by Kimo",
+                 font=ui.H(10, False) if journal else ui.F(9), bg=card, fg=c["muted"]).pack(anchor="w")
+
+        def heading(text: str, top: int) -> None:
+            if journal:
+                tk.Frame(inner, bg=t["gold"], height=1).pack(fill="x", pady=(top, P["sm"]))
+            else:
+                tk.Label(inner, text=text, font=ui.F(9, 700), bg=card, fg=t["goldText"], anchor="w",
+                         padx=P["md"]).pack(fill="x", pady=(top, P["xs"]))
+        heading("LAUNCHER", P["xl"])
+        self.seg = ui.NavList(inner, ["Overview", "Build", "Log", "Mods"], self._show_panel, bg=card,
+                              serif=journal)
+        self.seg.pack(fill="x")
+        heading("GAME", P["lg"])
+        for text, cmd in (("Saves & cheats", self.on_saves), ("Controls", self.on_controls),
+                          ("Options", self.on_options), ("History", self.on_history)):
+            lb = tk.Label(inner, text=("    " if journal else "") + text, font=ui.H(13, False) if journal else ui.F(11),
+                          bg=card, fg=c["text"], anchor="w", padx=P["md"], pady=P["xs"] + 2, cursor="hand2")
+            lb.pack(fill="x")
+            lb.bind("<ButtonRelease-1>", lambda _e, cmd=cmd: cmd())
+        bottom = tk.Frame(inner, bg=card)
+        bottom.pack(side="bottom", fill="x")
+        dark = self.settings.get("theme") == "Dark"
+        ui.PillButton(bottom, "☀  Light" if dark else "☾  Dark", self.toggle_theme, kind="secondary", size="sm",
+                      bg=card).pack(side="left")
+        ui.PillButton(bottom, "Uninstall", lambda: self.on_uninstall(self.root), kind="dangerFill", size="sm",
+                      bg=card).pack(side="right")
+
+        page = tk.Frame(self.root, bg=c["bg"])
+        page.pack(side="left", fill="both", expand=True, padx=P["xxl"], pady=(P["xl"], P["base"]))
+        self.tab_row = tk.Frame(page, bg=c["bg"])                 # the status; the Build tab's switch on the left
+        self.tab_row.pack(fill="x")
+        self._status(self.tab_row, c["bg"], uninstall=False).pack(side="right")
+        tk.Frame(self.tab_row, bg=c["bg"], height=32).pack(side="left")
+        self._hero_card(page, hint_font=ui.H(22) if journal else None)
+        self._panels(page, gap=P["md"])
 
     def _show_panel(self, i: int) -> None:
         for k, p in enumerate(self.panels):
@@ -1676,6 +1799,8 @@ class LauncherApp:
         b = card.body
         row = tk.Frame(b, bg=c["card"])
         row.pack(fill="x")
+        ui.PillButton(row, "All changes", lambda: self.on_news(), kind="secondary", size="sm",   # first: never squeezed
+                      bg=c["card"]).pack(side="right", anchor="n")
         left = tk.Frame(row, bg=c["card"])
         left.pack(side="left", fill="x", expand=True)
         when = f"  ·  {sec['date']}" if sec["date"] else ""
@@ -1685,8 +1810,6 @@ class LauncherApp:
         for t in lines:
             t = t if len(t) <= 130 else t[:127].rstrip() + "…"
             self._label(left, text="•  " + t, size=9, muted=True).pack(anchor="w", pady=(2, 0))
-        ui.PillButton(row, "All changes", lambda: self.on_news(), kind="secondary", size="sm",
-                      bg=c["card"]).pack(side="right", anchor="n")
 
     def _news_at_start(self) -> None:
         """After an update: the news since the version last seen, once.  First start: only remembered."""
@@ -2001,6 +2124,8 @@ class LauncherApp:
             "audio_on": tk.BooleanVar(value=bool(st.get("audio_on", True))),
             "audio_volume": tk.IntVar(value=int(float(st.get("audio_volume", 100) or 0))),
             "theme": tk.StringVar(value=str(st.get("theme", THEMES[0]))),
+            "color_theme": tk.StringVar(value=str(st.get("color_theme", COLOR_THEMES[0]))),
+            "ui_theme": tk.StringVar(value=str(st.get("ui_theme", UI_THEMES[0]))),
             "animations": tk.BooleanVar(value=bool(st.get("animations", True))),
             "autoscroll": tk.BooleanVar(value=bool(st.get("autoscroll", True))),
             "confirm_recompile": tk.BooleanVar(value=bool(st.get("confirm_recompile", True))),
@@ -2009,7 +2134,8 @@ class LauncherApp:
             "keep_logs": tk.StringVar(value=str(st.get("keep_logs", "60"))),
         }
 
-        old_theme = st.get("theme", THEMES[0])
+        look_keys = ("theme", "color_theme", "ui_theme")
+        old_look = {k: st.get(k) for k in look_keys}
 
         def tab(title: str) -> ttk.Frame:
             """A tab whose content scrolls (scrollbar and mouse wheel) once it is taller than MAX_H."""
@@ -2275,9 +2401,15 @@ class LauncherApp:
 
         # --- Launcher ---------------------------------------------------------
         l = tab("Launcher")
-        row(l, "Theme:", lambda p: ttk.Combobox(p, textvariable=local["theme"], values=THEMES, state="readonly",
-                                                 width=14),
-            "Hisui paper (light) or Dark.  Also the button next to the status in the header.")
+        row(l, "Color theme:", lambda p: ttk.Combobox(p, textvariable=local["color_theme"], values=COLOR_THEMES,
+                                                       state="readonly", width=14),
+            "Hisui (paper and gold), Galaxy (blue), Fieldlands (green), Mirelands (crimson), Alabaster (teal).")
+        row(l, "Light / dark:", lambda p: ttk.Combobox(p, textvariable=local["theme"], values=THEMES,
+                                                        state="readonly", width=14),
+            "Each color theme has both.  Also the button in the header.")
+        row(l, "UI theme:", lambda p: ttk.Combobox(p, textvariable=local["ui_theme"], values=UI_THEMES,
+                                                    state="readonly", width=14),
+            "The main window's layout: Classic (tabs), Sidebar, Hero (big Play banner) or Journal (a menu list).")
         check(l, "Animations", local["animations"], "Eased progress bar, pulsing boot stage, header shimmer.")
         check(l, "Auto-scroll the log", local["autoscroll"])
         check(l, "Ask before a full recompile", local["confirm_recompile"])
@@ -2426,13 +2558,13 @@ class LauncherApp:
             for key, var in local.items():
                 val = var.get()
                 self.settings[key] = val.strip() if isinstance(val, str) else val
-            theme = self.settings.get("theme")
-            self.settings["theme"] = old_theme      # switch_theme compares with the current one
+            look = {k: self.settings.get(k) for k in look_keys}
+            self.settings.update(old_look)          # switch_theme compares with the current look
             self._store_settings()
             self._describe_options()
             win.destroy()
-            if theme != old_theme:
-                self.root.after(80, lambda: self.switch_theme(theme))
+            if look != old_look:
+                self.root.after(80, lambda: self.switch_theme(**look))
 
         foot = ttk.Frame(outer, style="Card.TFrame")           # always visible, whatever tab is open
         foot.pack(fill="x", pady=(12, 0))

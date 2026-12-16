@@ -67,7 +67,7 @@ class Wizard:
     def __init__(self, root: tk.Tk):
         self.root = root
         st = L._load_settings()
-        ui.set_theme("dark" if st.get("theme") == "Dark" else "paper")
+        ui.set_theme("dark" if st.get("theme") == "Dark" else "paper", st.get("color_theme", "Hisui"))
         self.c = L._colors()
         self.T = ui.T
         root.title("LodeStar - build the game")
