@@ -1319,6 +1319,8 @@ class LauncherApp:
         self._store_settings()
         keep = {k: v.get() for k, v in vars(self).items() if isinstance(v, tk.Variable)}
         tab = self.seg.index
+        nb = self.mods_panel.nb                            # Mods: Installed or Browse
+        mods_page = nb.index("current") if nb is not None and nb.winfo_exists() else 0
         bar_mode = str(self.bar.cget("mode"))
         status = (self.status_lbl._text, getattr(self, "_status_colour", "good"))
         for w in self.root.winfo_children():
@@ -1348,6 +1350,8 @@ class LauncherApp:
         if tab:
             self.seg.select(tab, notify=False)
             self._show_panel(tab)
+            if tab == 3 and mods_page and self.mods_panel.nb is not None:
+                self.mods_panel.nb.select(mods_page)        # its tab-changed event opens the Browse page again
 
     def _animate(self) -> None:
         """33 ms UI tick: eased progress bar and the breathing 'now' boot chip (the widgets in ui_kit
