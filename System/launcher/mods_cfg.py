@@ -86,6 +86,45 @@ def read_meta(folder: str) -> dict:
         return {}
 
 
+SETTINGS_EXT = {".ini", ".cfg", ".toml", ".yaml", ".yml", ".json"}
+GAME_DIRS = {"romfs", "exefs", "cheats"}            # the game's own files, never the mod's settings
+PREVIEW_NAMES = ("preview", "thumbnail", "thumb", "cover", "icon", "banner", "screenshot")
+
+
+def settings_files(folder: str) -> list[Path]:
+    """A mod's own settings: config files (.ini .cfg .toml .yaml .json) in its folder or one level down,
+    outside romfs / exefs / cheats.  mod_meta.json (the mod browser's) does not count."""
+    out: list[Path] = []
+    if not folder:                                  # Path("") would be the current folder
+        return out
+    try:
+        base = Path(folder)
+        for p in sorted(base.iterdir()):
+            if p.is_dir() and p.name.lower() not in GAME_DIRS:
+                out += [q for q in sorted(p.iterdir()) if q.is_file() and q.suffix.lower() in SETTINGS_EXT]
+            elif p.is_file() and p.suffix.lower() in SETTINGS_EXT and p.name.lower() != "mod_meta.json":
+                out.append(p)
+    except OSError:
+        pass
+    return out
+
+
+def preview_image(folder: str) -> Path | None:
+    """A picture the mod ships in its folder (PNG / GIF, the formats Tk shows): a preview / thumbnail / icon ...
+    name first, else the only picture there."""
+    if not folder:
+        return None
+    try:
+        pics = [p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in (".png", ".gif")]
+    except OSError:
+        return None
+    for name in PREVIEW_NAMES:
+        for p in pics:
+            if p.stem.lower().startswith(name):
+                return p
+    return pics[0] if len(pics) == 1 else None
+
+
 def notes(row: dict, target: str = "1.0.0") -> str:
     """The Installed list's notes column: compatibility (browser-installed mods), code patch / FPS warnings."""
     out = []

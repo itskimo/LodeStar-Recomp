@@ -92,3 +92,18 @@ def test_modbrowser_core_bat():
     r = subprocess.run(["cmd", "/c", str(bat)], capture_output=True, text=True, errors="replace", timeout=600)
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-2000:]
     assert "test_modbrowser: OK" in r.stdout
+
+
+def test_settings_files_and_preview(tmp_path):
+    m = tmp_path / "My Mod"
+    for p in ("romfs/bin/x.json", "exefs/a.ini", "cheats/c.txt", "config.ini", "mod_meta.json", "options/look.toml",
+              "readme.txt", "shot.png", "preview.png"):
+        (m / p).parent.mkdir(parents=True, exist_ok=True)
+        (m / p).write_text("x")
+    assert [p.relative_to(m).as_posix() for p in mods_cfg.settings_files(str(m))] == ["config.ini", "options/look.toml"]
+    assert mods_cfg.preview_image(str(m)).name == "preview.png"        # a preview name beats any other picture
+    (m / "preview.png").unlink()
+    assert mods_cfg.preview_image(str(m)).name == "shot.png"           # the only picture
+    (m / "two.gif").write_text("x")
+    assert mods_cfg.preview_image(str(m)) is None                      # several, none named: no guess
+    assert mods_cfg.settings_files(str(tmp_path / "missing")) == [] and mods_cfg.preview_image("") is None

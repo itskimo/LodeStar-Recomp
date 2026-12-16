@@ -3,17 +3,35 @@ Writes Settings/mods.json (mods_cfg.py, format in MODS.md).  Changes apply the n
 from __future__ import annotations
 
 import ui_kit
+import json
 import os
 import queue
 import subprocess
 import sys
 import threading
 import tkinter as tk
+import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import mods_cfg
 import modbrowser_cli as mbc
+
+THUMB_W, THUMB_H = 160, 90
+_THUMB_LOCK = threading.Lock()                       # installed_thumbs.json: written from worker threads
+# icon-font glyph (Segoe Fluent Icons / MDL2 Assets), and the text used without that font
+GLYPHS = {"up": ("", "Up"), "down": ("", "Down"), "cheats": ("", "Cheats"),
+          "settings": ("", "Settings"), "update": ("", "Update"), "folder": ("", "Folder"),
+          "trash": ("", "Remove")}
+_ICON_FONT: str | None = None
+
+
+def _icon_font() -> str:
+    global _ICON_FONT
+    if _ICON_FONT is None:
+        fams = set(tkfont.families())
+        _ICON_FONT = next((f for f in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if f in fams), "")
+    return _ICON_FONT
 
 
 def _open(path: Path) -> None:
@@ -24,6 +42,33 @@ def _open(path: Path) -> None:
             subprocess.Popen(["xdg-open", str(path)])
     except OSError as e:
         messagebox.showerror("Mods", f"Cannot open {path}:\n{e}")
+
+
+def _open_text(path: Path) -> None:
+    """A mod's settings file in its editor; Notepad when Windows has none for that kind of file."""
+    if sys.platform != "win32":
+        _open(path)
+        return
+    try:
+        os.startfile(str(path))  # noqa: S606
+    except OSError:
+        subprocess.Popen(["notepad.exe", str(path)])  # noqa: S603,S607
+
+
+def _recycle(path: Path) -> bool:
+    """The folder to the Recycle Bin (it can be restored from there).  False if that did not happen."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    import ctypes.wintypes as wt
+
+    class Op(ctypes.Structure):
+        _fields_ = [("hwnd", wt.HWND), ("wFunc", wt.UINT), ("pFrom", wt.LPCWSTR), ("pTo", wt.LPCWSTR),
+                    ("fFlags", ctypes.c_ushort), ("aborted", wt.BOOL), ("maps", ctypes.c_void_p),
+                    ("title", wt.LPCWSTR)]
+    # FO_DELETE; FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI; pFrom ends in two NULs
+    op = Op(None, 3, str(path) + "\0", None, 0x40 | 0x10 | 0x4 | 0x400, False, None, None)
+    return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not op.aborted and not path.exists()
 
 
 class ModsWindow:
@@ -56,11 +101,12 @@ class ModsWindow:
         f = ttk.Frame(w, style="Card.TFrame", padding=12)
         f.pack(fill="both", expand=True)
         ttk.Label(f, text="Mods", style="Head.TLabel").pack(anchor="w")
-        ttk.Label(f, text=(f"Put mods into {self.mods_dir} - any emulator layout works (yuzu / Eden load/, Ryujinx "
-                           "mods/contents/, Atmosphere contents/, or one folder per mod with romfs/ exefs/ cheats/). "
-                           "First in the list = highest priority. Code (exefs) patches cannot work in the recompiled "
-                           "game: they are reported in the log and skipped. See MODS.md."),
-                  style="Muted.TLabel", wraplength=930, justify="left").pack(anchor="w", pady=(2, 8))
+        intro = ttk.Label(f, text=(f"Put mods into {self.mods_dir} - any emulator layout works (yuzu / Eden load/, Ryujinx "
+                                   "mods/contents/, Atmosphere contents/, or one folder per mod with romfs/ exefs/ cheats/). "
+                                   "First in the list = highest priority. Code (exefs) patches cannot work in the "
+                                   "recompiled game: they are reported in the log and skipped. See MODS.md."),
+                          style="Muted.TLabel", wraplength=930, justify="left")
+        intro.pack(anchor="w", pady=(2, 8))
 
         opts = ttk.Frame(f, style="Card.TFrame")
         opts.pack(fill="x")
@@ -77,41 +123,46 @@ class ModsWindow:
         ttk.Entry(extra, textvariable=self.var_dir, width=70).pack(side="left", padx=6, fill="x", expand=True)
         ttk.Button(extra, text="Browse...", command=self._browse).pack(side="left")
 
-        cols = ("prio", "on", "name", "what", "notes", "layout")
         # bottom rows first (side=bottom): they always stay visible, the list gets what is left
         bottom = ttk.Frame(f, style="Card.TFrame")
         bottom.pack(side="bottom", fill="x", pady=(8, 0))
-        ttk.Label(bottom, text="Changes apply the next time the game starts.", style="Muted.TLabel").pack(side="left")
         if not self.embedded:
             ttk.Button(bottom, text="Close", command=self.close).pack(side="right")
             w.protocol("WM_DELETE_WINDOW", self.close)
-        ttk.Button(bottom, text="Save", command=self.save).pack(side="right", padx=(0, 6))
-        ttk.Button(bottom, text="Mod log", command=self._open_log).pack(side="right", padx=(0, 6))
+        for text, cmd in (("Save", self.save), ("Mod log", self._open_log), ("Mods folder", self._open_dir),
+                          ("Check updates", self.check_updates), ("Refresh", self.refresh)):
+            ttk.Button(bottom, text=text, command=cmd).pack(side="right", padx=(0, 6))
+        # after the buttons: on a narrow window the note gives way, never a button
+        ttk.Label(bottom, text="Changes apply the next time the game starts.", style="Muted.TLabel").pack(side="left")
         self.status = tk.StringVar(value="")
-        ttk.Label(f, textvariable=self.status, style="Muted.TLabel", wraplength=930,
-                  justify="left").pack(side="bottom", anchor="w", pady=(8, 0))
-        btns = ttk.Frame(f, style="Card.TFrame")
-        btns.pack(side="bottom", fill="x", pady=(8, 0))
-        holder = ttk.Frame(f, style="Card.TFrame")
-        holder.pack(fill="both", expand=True, pady=(8, 0))
-        self.tree = ttk.Treeview(holder, columns=cols, show="headings", height=5, selectmode="browse")
-        for col, title, width in (("prio", "#", 36), ("on", "On", 46), ("name", "Mod", 230), ("what", "Contents", 200),
-                                  ("notes", "Notes", 260), ("layout", "Found as", 220)):
-            self.tree.heading(col, text=title)
-            self.tree.column(col, width=width, anchor="w", stretch=col in ("name", "layout"))
-        sb = ttk.Scrollbar(holder, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        sb.pack(side="left", fill="y")
-        self.tree.bind("<Double-1>", lambda _e: self.toggle())
-        self.tree.bind("<space>", lambda _e: self.toggle())
+        status = ttk.Label(f, textvariable=self.status, style="Muted.TLabel", wraplength=930, justify="left")
+        status.pack(side="bottom", anchor="w", pady=(8, 0))
+        f.bind("<Configure>", lambda e: [lb.configure(wraplength=max(300, e.width - 30)) for lb in (intro, status)])
 
-        for text, cmd in (("On / off", self.toggle), ("Move up", lambda: self.move(-1)),
-                          ("Move down", lambda: self.move(1)), ("Cheats...", self.cheats), ("Refresh", self.refresh)):
-            ttk.Button(btns, text=text, command=cmd).pack(side="left", padx=(0, 6))
-        for text, cmd in (("Uninstall", self.uninstall), ("Update", self.update), ("Check updates", self.check_updates)):
-            ttk.Button(btns, text=text, command=cmd).pack(side="left", padx=(0, 6))
-        ttk.Button(btns, text="Folder", command=self._open_dir).pack(side="right")          # opens the mods folder
+        # the mods as cards (picture, name, contents, on / off, actions); first = highest priority
+        T = ui_kit.T
+        holder = tk.Frame(f, bg=T["canvas"])
+        holder.pack(fill="both", expand=True, pady=(8, 0))
+        cv = self.list_cv = tk.Canvas(holder, bg=T["canvas"], highlightthickness=0, bd=0)
+        sb = ttk.Scrollbar(holder, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        cv.pack(side="left", fill="both", expand=True)
+        self.cards = tk.Frame(cv, bg=T["canvas"])
+        win_id = cv.create_window((0, 0), window=self.cards, anchor="nw")
+        self.cards.bind("<Configure>", lambda _e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.bind("<Configure>", lambda e: cv.itemconfigure(win_id, width=e.width))
+
+        def wheel(e):
+            if self.cards.winfo_height() > cv.winfo_height():
+                cv.yview_scroll(int(-e.delta / 120), "units")
+        # the wheel scrolls the list only while the pointer is over it (bind_all would take it from the launcher)
+        cv.bind("<Enter>", lambda _e: cv.bind_all("<MouseWheel>", wheel))
+        cv.bind("<Leave>", lambda _e: cv.unbind_all("<MouseWheel>"))
+        self._imgs: dict[str, tk.PhotoImage | None] = {}   # mod folder -> its picture (None: looked, none yet)
+        self._pics: dict[str, tk.Canvas] = {}               # mod folder -> the picture canvas on its card
+        self._thumbq: queue.Queue = queue.Queue()
+        self._thumbs_pending = 0
 
         self.refresh()
 
@@ -195,46 +246,203 @@ class ModsWindow:
         self.status.set(text)
 
     def _fill(self, select: int | None = None) -> None:
-        self.tree.delete(*self.tree.get_children())
+        """One card per mod; select: the card to outline (the one just moved)."""
+        T, F = ui_kit.T, ui_kit.F
+        for ch in self.cards.winfo_children():
+            ch.destroy()
+        self._pics.clear()
+        if not self.rows:
+            tk.Label(self.cards, text=f"No mods yet.  Get some in Browse, or put them into {self.mods_dir}.",
+                     font=F(11), bg=T["canvas"], fg=T["inkMuted48"]).pack(pady=40)
+            return
         for i, r in enumerate(self.rows):
-            on = "yes" if r["enabled"] else ("marker" if r["marker"] else "no")
             r["update"] = self.updates.get(r.get("path", ""), "")
-            self.tree.insert("", "end", iid=str(i), values=(i + 1, on, r["name"], mods_cfg.describe(r), mods_cfg.notes(r),
-                                                            r["layout"]))
-        if select is not None and 0 <= select < len(self.rows):
-            self.tree.selection_set(str(select))
-            self.tree.see(str(select))
+            self._card(i, r, i == select)
 
-    def _sel(self) -> int:
-        s = self.tree.selection()
-        return int(s[0]) if s else -1
+    def _card(self, i: int, r: dict, outlined: bool) -> None:
+        T, F = ui_kit.T, ui_kit.F
+        bg = T["canvas"]
+        meta = r.get("meta") or {}
+        card = tk.Frame(self.cards, bg=bg, highlightthickness=1, padx=10, pady=10,
+                        highlightbackground=T["primary"] if outlined else T["hairline"])
+        card.pack(fill="x", pady=(0, 8), padx=(0, 6))
+        pic = tk.Canvas(card, width=THUMB_W, height=THUMB_H, bg=T["parchment"], highlightthickness=0, bd=0)
+        pic.pack(side="left")
+        self._pics[r["path"]] = pic
+        self._draw_pic(r)
+
+        right = tk.Frame(card, bg=bg)                 # on / off, then the actions
+        right.pack(side="right", anchor="n", padx=(10, 0))
+        var = tk.BooleanVar(value=r["enabled"])
+        ui_kit.Toggle(right, var, lambda _on, i=i, var=var: self.toggle(i, var), bg=bg).pack(anchor="e")
+        icons = tk.Frame(right, bg=bg)
+        icons.pack(anchor="e", pady=(10, 0))
+        acts = [("up", "Move up (higher priority)", lambda: self.move(i, -1)),
+                ("down", "Move down", lambda: self.move(i, 1))]
+        if r["cheats"]:
+            acts.append(("cheats", f"Cheats ({len(r['cheats'])})", lambda: self.cheats(i)))
+        sets = mods_cfg.settings_files(r["path"])
+        if sets:
+            acts.append(("settings", "Mod settings: " + ", ".join(p.name for p in sets), lambda: self.mod_settings(sets)))
+        if r.get("update"):
+            acts.append(("update", f"Update to {r['update']}", lambda: self.update(i)))
+        acts += [("folder", "Open its folder", lambda: _open(Path(r["path"]))),
+                 ("trash", "Uninstall", lambda: self.uninstall(i))]
+        for kind, tip, cmd in acts:
+            self._icon(icons, kind, f"{tip}  -  {r['name']}", cmd, bg)
+
+        mid = tk.Frame(card, bg=bg)
+        mid.pack(side="left", fill="both", expand=True, padx=(14, 0))
+        head = tk.Frame(mid, bg=bg)
+        head.pack(fill="x")
+        tk.Label(head, text=f"#{i + 1}", font=F(9, 700), bg=T["parchment"], fg=T["inkMuted80"],
+                 padx=6).pack(side="left", padx=(0, 8))
+        tk.Label(head, text=meta.get("name") or r["name"], font=F(13, 600), bg=bg,
+                 fg=T["ink"] if r["enabled"] else T["inkMuted48"], anchor="w").pack(side="left")
+        by = "  ·  ".join(x for x in (f"v{meta['version']}" if meta.get("version") else "",
+                                      f"by {meta['author']}" if meta.get("author") else "",
+                                      "" if meta else r["layout"]) if x)
+        for text, fg in ((by, T["inkMuted48"]), (mods_cfg.describe(r), T["inkMuted80"])):
+            if text and text != "-":
+                tk.Label(mid, text=text, font=F(10), bg=bg, fg=fg, anchor="w").pack(fill="x", pady=(3, 0))
+        notes = mods_cfg.notes(r)
+        if r["marker"]:
+            notes = ", ".join(x for x in ("off: a .disabled file is in its folder", notes) if x)
+        if notes:
+            bad = "!" in notes or "wrong" in notes or r["marker"]
+            fg = T["dangerText"] if bad else T["warningText"] if "unknown" in notes else T["successText"]
+            tk.Label(mid, text=notes, font=F(10, 600), bg=bg, fg=fg, anchor="w", justify="left",
+                     wraplength=520).pack(fill="x", pady=(6, 0))
+
+    def _icon(self, parent, kind: str, tip: str, cmd, bg: str) -> None:
+        """A small icon button; its name shows in the status line while the pointer is on it."""
+        T = ui_kit.T
+        glyph, word = GLYPHS[kind]
+        fam = _icon_font()
+        lb = tk.Label(parent, text=glyph if fam else word, font=(fam, 13) if fam else ui_kit.F(9, 600), bg=bg,
+                      fg=T["dangerText"] if kind == "trash" else T["ink"], padx=7, pady=5, cursor="hand2")
+        lb.pack(side="left", padx=(2, 0))
+        before = [""]
+
+        def enter(_e):
+            lb.configure(bg=T["parchment"])
+            before[0] = self.status.get()
+            self.status.set(tip)
+
+        def leave(_e):
+            lb.configure(bg=bg)
+            if self.status.get() == tip:
+                self.status.set(before[0])
+        lb.bind("<Enter>", enter)
+        lb.bind("<Leave>", leave)
+        lb.bind("<ButtonRelease-1>", lambda _e: cmd())
+
+    # ---- pictures: one the mod ships (preview.png ...), else for browser-installed mods their page's picture
+    def _draw_pic(self, r: dict) -> None:
+        cv, path = self._pics.get(r["path"]), r["path"]
+        if cv is None or not cv.winfo_exists():
+            return
+        cv.delete("all")
+        img = self._imgs.get(path)
+        if img is not None:
+            cv.create_image(THUMB_W / 2, THUMB_H / 2, image=img)
+            return
+        name = (r.get("meta") or {}).get("name") or r["name"]
+        letters = "".join(w[0] for w in name.split()[:2] if w[:1].isalnum()).upper() or "?"
+        cv.create_text(THUMB_W / 2, THUMB_H / 2, text=letters, font=ui_kit.H(26), fill=ui_kit.T["inkMuted48"])
+        if path not in self._imgs:
+            self._fetch_pic(r)
+
+    def _fetch_pic(self, r: dict) -> None:
+        path, meta = r["path"], r.get("meta") or {}
+        self._imgs[path] = None                         # looked for (once per launcher run)
+        self._thumbs_pending += 1
+
+        def work():
+            png = None
+            try:
+                png = mods_cfg.preview_image(path)
+                if png is None and meta.get("source") and meta.get("mod_id") and self.cli and self.cli.available():
+                    png = self._remote_thumb(meta)
+            except (mbc.CliError, OSError, ValueError):
+                pass
+            finally:
+                self._thumbq.put((r, png))              # always: the poller counts the answers
+        threading.Thread(target=work, daemon=True).start()
+        if self._thumbs_pending == 1:
+            self.win.after(150, self._poll_thumbs)
+
+    def _remote_thumb(self, meta: dict) -> Path | None:
+        """The picture of a browser-installed mod: its page's thumbnail URL (asked once, kept in the cache)."""
+        key = f"{meta['source']}:{meta['mod_id']}"
+        known = Path(self.cli.cache) / "installed_thumbs.json"
+        with _THUMB_LOCK:
+            try:
+                urls = json.loads(known.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                urls = {}
+        url = urls.get(key) if isinstance(urls, dict) else None
+        if url is None:
+            d = self.cli.call("details", source=meta["source"], id=meta["mod_id"], timeout=60)
+            url = d.get("thumb_url") or next(iter(d.get("images") or []), "")
+            with _THUMB_LOCK:
+                try:
+                    urls = json.loads(known.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    urls = {}
+                urls = urls if isinstance(urls, dict) else {}
+                urls[key] = url
+                known.parent.mkdir(parents=True, exist_ok=True)
+                known.write_text(json.dumps(urls, indent=1), encoding="utf-8")
+        return self.cli.thumbnail(meta["source"], url, THUMB_W) if url else None
+
+    def _poll_thumbs(self) -> None:
+        while True:
+            try:
+                r, png = self._thumbq.get_nowait()
+            except queue.Empty:
+                break
+            self._thumbs_pending -= 1
+            if png is None:
+                continue
+            try:
+                img = tk.PhotoImage(file=str(png))
+                k = max(1, int(min(img.width() / THUMB_W, img.height() / THUMB_H)))   # fill the box, then crop
+                self._imgs[r["path"]] = img.subsample(k) if k > 1 else img
+            except tk.TclError:
+                continue
+            self._draw_pic(r)
+        if self._thumbs_pending > 0:
+            try:
+                self.win.after(150, self._poll_thumbs)
+            except tk.TclError:
+                pass
 
     # ---- actions ----
-    def toggle(self) -> None:
-        i = self._sel()
-        if i < 0:
-            return
+    def toggle(self, i: int, var: tk.BooleanVar) -> None:
         r = self.rows[i]
         if r["marker"]:
+            var.set(False)
             messagebox.showinfo("Mods", f"{r['name']} is switched off by a .disabled file in its folder:\n{r['path']}\n\n"
                                 "Delete that file to use the mod.", parent=self.win)
             return
-        r["enabled"] = not r["enabled"]
-        self._fill(i)
+        r["enabled"] = bool(var.get())
+        self._fill()
 
-    def move(self, delta: int) -> None:
-        i = self._sel()
-        if i >= 0:
-            self._fill(mods_cfg.move(self.rows, i, delta))
+    def move(self, i: int, delta: int) -> None:
+        self._fill(mods_cfg.move(self.rows, i, delta))
 
-    def cheats(self) -> None:
-        i = self._sel()
-        if i < 0:
+    def mod_settings(self, files: list[Path]) -> None:
+        if len(files) == 1:
+            _open_text(files[0])
             return
+        menu = tk.Menu(self.win, tearoff=False)
+        for p in files:
+            menu.add_command(label=f"{p.parent.name}/{p.name}", command=lambda p=p: _open_text(p))
+        menu.tk_popup(*self.win.winfo_pointerxy())
+
+    def cheats(self, i: int) -> None:
         r = self.rows[i]
-        if not r["cheats"]:
-            messagebox.showinfo("Mods", f"{r['name']} has no cheats for this game version.", parent=self.win)
-            return
         dlg = tk.Toplevel(self.win)
         dlg.title(f"Cheats - {r['name']}")
         ui_kit.window_icon(dlg, "saves")
@@ -258,29 +466,32 @@ class ModsWindow:
         ttk.Button(fr, text="OK", command=ok).pack(anchor="e", pady=(8, 0))
         dlg.grab_set()
 
-    # ---- mods the browser installed (they have a mod_meta.json): uninstall / update through mb_cli.exe
-    def _meta_row(self, need: str):
-        i = self._sel()
-        if i < 0:
-            return None
+    def uninstall(self, i: int) -> None:
+        """Browser-installed mods: removed by mb_cli.exe.  Others: their folder goes to the Recycle Bin."""
         r = self.rows[i]
-        if not r.get("meta") or self.cli is None or not self.cli.available():
-            messagebox.showinfo("Mods", f"{need} works for mods installed by the mod browser (Mods > Browse). "
-                                        "Other mods: delete or replace their folder yourself.", parent=self.win)
-            return None
-        return r
-
-    def uninstall(self) -> None:
-        r = self._meta_row("Uninstall")
-        if not r or not messagebox.askyesno("Uninstall", f"Remove \"{r['name']}\"?\n\nOnly its folder is deleted:\n{r['path']}",
-                                            parent=self.win):
+        folder = Path(r["path"])
+        if r.get("meta") and self.cli is not None and self.cli.available():
+            if not messagebox.askyesno("Uninstall", f"Remove \"{r['name']}\"?\n\nOnly its folder is deleted:\n{folder}",
+                                       parent=self.win):
+                return
+            try:
+                self.cli.call("uninstall", folder=str(folder))
+                self.status.set(f"{r['name']}: removed.")
+            except mbc.CliError as e:
+                self.status.set(f"{r['name']}: {e}")
+            self.refresh()
             return
-        try:
-            self.cli.call("uninstall", folder=r["path"])
-            self.status.set(f"{r['name']}: removed.")
-        except mbc.CliError as e:
-            self.status.set(f"{r['name']}: {e}")
-        self.refresh()
+        if not folder.is_dir() or len(folder.resolve().parts) < 3:     # never a drive or a top folder
+            messagebox.showinfo("Mods", f"Remove {r['name']} yourself: {folder}", parent=self.win)
+            return
+        if not messagebox.askyesno("Uninstall", f"Move \"{r['name']}\" to the Recycle Bin?\n\n{folder}\n\n"
+                                   "You can restore it from there.", parent=self.win):
+            return
+        if _recycle(folder):
+            self.status.set(f"{r['name']}: moved to the Recycle Bin.")
+            self.refresh()
+        else:
+            messagebox.showerror("Mods", f"Could not move it to the Recycle Bin:\n{folder}", parent=self.win)
 
     def check_updates(self) -> None:
         if self.cli is None or not self.cli.available():
@@ -296,9 +507,9 @@ class ModsWindow:
         threading.Thread(target=work, daemon=True).start()
         self.win.after(100, self._poll)
 
-    def update(self) -> None:
-        r = self._meta_row("Update")
-        if not r:
+    def update(self, i: int) -> None:
+        r = self.rows[i]
+        if not r.get("meta") or self.cli is None or not self.cli.available():
             return
         if not self.updates.get(r["path"]):
             self.status.set(f"{r['name']}: no update known - click Check updates first.")
