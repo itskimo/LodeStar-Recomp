@@ -31,6 +31,21 @@ P = {
     "gold": "#c9a45c", "gold2": "#e3c27a", "goldDim": "#6e5a33", "onGold": "#16130c",
     "good": "#7fbf7a", "warn": "#d9a441", "bad": "#d36a57",
 }
+
+
+def _theme_palette() -> None:
+    """P from the launcher's colour theme (ui.T), light or dark: a deeper page in dark themes, the theme's action
+    colour as the accent (the "gold" keys).  Changes P in place: called when a BrowsePanel is built."""
+    t, mix = ui.T, ui.mix
+    dark = sum(int(t["page"][i:i + 2], 16) for i in (1, 3, 5)) < 3 * 128
+    bg = mix(t["page"], "#000000", 0.35) if dark else t["page"]
+    P.update(bg=bg, rail=mix(bg, t["canvas"], 0.35), panel=t["canvas"], panel2=t["parchment"], lift=t["track"],
+             edge=t["hairline"], edge2=mix(t["hairline"], t["ink"], 0.15), ink=t["ink"], muted=t["inkMuted48"],
+             faint=mix(t["inkMuted48"], t["canvas"], 0.35), gold=t["primary"], gold2=t["primaryHover"],
+             goldDim=mix(t["primary"], t["canvas"], 0.55), onGold=t["onPrimary"], good=t["successText"],
+             warn=t["warningText"], bad=t["dangerText"])
+
+
 CARD_W, IMG_W, IMG_H, GAP = 336, 320, 180, 18
 HEAD_H, RAIL_W, TRAY_MIN = 76, 214, 44
 
@@ -87,6 +102,7 @@ class _Pad:
 class BrowsePanel:
     def __init__(self, parent: tk.Misc, root_dir: Path, out_dir: Path, colors: dict, exefs: Path | None = None):
         self.parent, self.c = parent, colors
+        _theme_palette()
         self.root_dir, self.out_dir = Path(root_dir), Path(out_dir)
         mock = os.environ.get("SW_MB_MOCK", "").strip()
         settings = os.environ.get("SW_MB_SETTINGS", "").strip()
@@ -369,7 +385,7 @@ class BrowsePanel:
             cv.create_text(26, y + 16, text=label, anchor="w", fill=P["muted"], font=ui.F(11), tags=(tag,))
             self._hit(cv, (0, y, RAIL_W, y + 32), act, (tag, "text"))
             y += 34
-        cv.create_text(26, cv.winfo_height() - 26, anchor="w", fill=P["faint"], font=ui.F(9),
+        cv.create_text(26, max(y + 12, cv.winfo_height() - 26), anchor="w", fill=P["faint"], font=ui.F(9),   # below the last item
                        text=f"{len(self.installed)} mod(s) installed here")
 
     def select_source(self, i: int):
