@@ -191,6 +191,7 @@ uint64_t sw_menu_filter(uint64_t b, int *neutral_sticks)
     }
     if (combo && !s_combo) {             /* Minus+Plus: the game menu (the ImGui overlay's menu page) */
         if (g_open) set_open_locked(0);
+        s_held = s_replay = 0;           /* the combo's Plus / Minus were the menu's: no replay to the game later */
         sw_menu_overlay_open_page(SW_OVL_MENU);
     }
     s_combo = combo;
