@@ -108,16 +108,26 @@ If you clone the repository and want to build by hand instead, install these you
 
 Default keyboard (one hand on W A S D, the other on the mouse): move = W A S D, camera = mouse, throw = left mouse,
 aim / focus = right mouse, talk = E, dodge = Space, crouch / back = C or Left Ctrl, item / Pokémon = F, ride = G,
-map = Tab, L / R = Q / R, d-pad = 1 2 3 4 (1 menu, 2 Pokédex), Esc = menu. Everything can be rebound in the launcher.
+map = Tab, L / R = Q / R, d-pad = 1 2 3 4 (1 menu, 2 Pokédex), Esc = menu. Everything can be rebound in the launcher
+or in the game (F1 → Controls), and new keys work at once.
+
+- **Button prompts follow your input:** the game's own prompts (talk, Arc Phone, menus) show the key you bound, or
+  your controller's own button (Xbox B, PlayStation ○ ...), and switch the moment you change between keyboard and
+  controller.
+- **Controllers:** Xbox, PlayStation, Switch Pro and 800+ generic pads with their own button order. Rumble on Xbox
+  controllers; gyro aiming and rumble on PlayStation controllers (experimental: not tested on a real one yet).
+  If your controller drops out, the next one takes over, each with its own profile.
+- **Mouse camera:** turns by the mouse's own movement (raw input, no top speed), also while aiming a throw.
 
 | Key | In the game window |
 |---|---|
-| F1, or Minus + Plus together | settings menu (Display, World, Sound, Controls, Game, Debug) |
+| F1, or Minus + Plus together | settings menu (Display, World, Sound, Controls, Game, Cheats, Debug) |
 | F2 | mouse camera on / off |
 | F3 or F10 | performance counter: off → frame rate → compact → detailed |
 | F4 | mods menu |
 | F9 | record an input route (for benchmarks) |
 | F11 | fullscreen |
+| F12, or the controller's Capture button | screenshot (PNG in Pictures\LodeStar) |
 
 ## How it works
 
