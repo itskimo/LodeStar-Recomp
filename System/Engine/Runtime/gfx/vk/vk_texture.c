@@ -774,6 +774,8 @@ static void upload(Tex *e) {
     int bw, bh, bpb = nvn_fmt_bpb(d->format, &bw, &bh);
     if (!bpb || !t->mem) return;
     { extern void sw_tex_up_note(uint64_t bytes); sw_tex_up_note(t->L.size); }   // [arceus] SW_THUNK_SLOW counts
+    { extern void sw_btn_icon_seen(uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint64_t);   // [arceus] button icons
+      sw_btn_icon_seen(e->pub.addr, d->format, d->width, d->height, e->pub.levels, t->L.size); }
     uint64_t p0 = perf_begin(), u0 = kern_now_ns();
     int linear = nvn_tex_is_linear(d), is3d = d->target == NVN_TEXTURE_TARGET_3D, one_d = e->pub.type == VK_IMAGE_TYPE_1D;
     uint32_t levels = linear ? 1 : e->pub.levels, layers = linear ? 1 : e->pub.layers;

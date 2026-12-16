@@ -697,6 +697,24 @@ void sw_pad_reset(int layout)
     }
     else memcpy(g_pm, g_pm_default, sizeof g_pm);
 }
+/* The game's button icons (sw_btnicons.c): the Switch button whose default input is the one bound first to Switch
+ * button b now, on the controller in use - its position, which names it (Xbox B / PlayStation Circle for A).
+ * -1 when nothing is bound to b or no button has that input by default (an axis). */
+int sw_pad_btn_owner(int b)
+{
+    if (b < 0 || b >= 18) return -1;
+    int layout = sw_pad_layout_now();
+    signed char def[18][4];
+    if (!layout) memcpy(def, g_pm_default, sizeof def);
+    else if (g_db_i >= 0) padb_layout(g_db_i, def);
+    else memcpy(def, g_gm_default, sizeof def);
+    int in = (layout ? g_gm : g_pm)[b][0];
+    if (in < 0) return -1;
+    for (int d = 0; d < 18; d++)
+        for (int k = 0; k < 4; k++)
+            if (def[d][k] == in) return d;
+    return -1;
+}
 void sw_pad_options(int *dz, int *swap, int *ily, int *iry)
 {
     *dz = g_pm_dead; *swap = g_pm_swap; *ily = g_pm_inv_ly; *iry = g_pm_inv_ry;

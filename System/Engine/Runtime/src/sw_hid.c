@@ -175,10 +175,15 @@ static void mouse_env_init(void);
 
 /* gfx_window_win.c: raw mouse motion of the game window (a pointer, so the window code links without this file) */
 extern void (*gfx_raw_mouse_cb)(long dx, long dy);
+/* where the last input came from: 1 keyboard / mouse, 0 a controller, -1 nothing yet (the game's button icons,
+ * sw_btnicons.c) */
+static volatile LONG g_kb_last = -1;
+int sw_hid_keyboard_last(void) { return g_kb_last != 0; }
 static void raw_mouse(long dx, long dy)
 {
     InterlockedExchange(&g_mraw_seen, 1);
     if (!g_mouse_live) return;
+    if (labs(dx) + labs(dy) > 8) g_kb_last = 1;                  /* a real move, not a nudged desk */
     InterlockedExchangeAdd(&g_mraw_x, dx);
     InterlockedExchangeAdd(&g_mraw_y, dy);
 }
@@ -715,6 +720,9 @@ static void poll(NpadState *s)
         for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
             if (p.buttons & map[i].from) b |= map[i].to;
         s->lx = p.lx; s->ly = p.ly; s->rx = p.rx; s->ry = p.ry;
+        if (b || abs(p.lx) > STICK_DIR || abs(p.ly) > STICK_DIR || abs(p.rx) > STICK_DIR || abs(p.ry) > STICK_DIR ||
+            g_kb_last < 0)
+            g_kb_last = 0;
         static int cap_was;                     /* the pad's Capture button: a screenshot, as on the Switch */
         int cap = (p.buttons & SW_BTN_CAPTURE) != 0;
         if (cap && !cap_was && !sw_menu_overlay_open() && !sw_menu_is_open()) sw_menu_request(SW_MENU_ACT_SCREENSHOT);
@@ -727,8 +735,13 @@ static void poll(NpadState *s)
     if (focused) {
         static const u64 btn[K_UP + 4] = {NB_A, NB_B, NB_X, NB_Y, NB_L, NB_R, NB_ZL, NB_ZR, NB_PLUS, NB_MINUS,
                                           NB_STICKL, NB_STICKR, NB_UP, NB_DOWN, NB_LEFT, NB_RIGHT};
-        for (int a = 0; a <= K_RIGHT; a++)
-            if (down(a)) b |= btn[a];
+        int kb = 0;
+        for (int a = 0; a < K_COUNT; a++)
+            if (down(a)) {
+                kb = 1;
+                if (a <= K_RIGHT) b |= btn[a];
+            }
+        if (kb) g_kb_last = 1;
         kb_move(s);
         if (down(K_RS_LEFT)) s->rx = -STICK_MAX;
         if (down(K_RS_RIGHT)) s->rx = STICK_MAX;
@@ -739,6 +752,7 @@ static void poll(NpadState *s)
     }
     mouse_look(s, focused && !sw_menu_is_open());   /* the game menu: the camera does not turn behind it */
     {   void sw_route_io(NpadState *s, u64 *b, int focused, int scripted); sw_route_io(s, &b, focused, scripted); }
+    {   void sw_btn_icons_tick(void); sw_btn_icons_tick(); }
 #endif
 #if defined(_WIN32)
     {   /* SW_AUTO_A=start,period[,stop] (seconds since start-up): press A for
