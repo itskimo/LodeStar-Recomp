@@ -1199,6 +1199,19 @@ void sw_trap(SwCpu *c, u64 at, const char *why)
     c->halt_reason = g_halt_reason;
     sw_report("[trap] %s (in native function 0x%llx at insn 0x%llx)\n", g_halt_reason,
               (unsigned long long)c->cur_fn, (unsigned long long)c->pc);
+    {   /* the guest callers: lr, then the frame chain ([fp] = caller's fp, [fp + 8] = return address) */
+        char line[400];
+        int n = snprintf(line, sizeof line, "[trap] callers: lr 0x%llx", (unsigned long long)c->x[30]);
+        u64 fp = c->x[29];
+        for (int i = 0; i < 12 && fp && !(fp & 7) && n < (int)sizeof line - 24; i++) {
+            u64 *f = (u64 *)sw_mem_ptr(c, fp, 16, 0);
+            if (!f || !f[1]) break;
+            n += snprintf(line + n, sizeof line - n, " 0x%llx", (unsigned long long)f[1]);
+            if (f[0] <= fp) break;
+            fp = f[0];
+        }
+        sw_report("%s\n", line);
+    }
 
     /* Dump instruction trace ring buffer */
     if (c->insn_trace_pos > 0) {

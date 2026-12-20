@@ -48,7 +48,9 @@ static int window_focused(void)
 {
     HWND fg = GetForegroundWindow();
     DWORD pid = 0;
-    if (!fg) return 0;
+    /* the game's console window counts as this process too (Windows names the attached program as its owner): a
+     * terminal in front is not the game, or the mouse camera locks the cursor inside it */
+    if (!fg || fg == GetConsoleWindow()) return 0;
     GetWindowThreadProcessId(fg, &pid);
     return pid == GetCurrentProcessId();
 }
@@ -273,6 +275,7 @@ static void mouse_look(NpadState *s, int focused)
         prev = f2;
     }
     if (!g_mouse_captured) return;
+    if (!window_focused()) { mouse_release(); return; }   /* the window in front now, not the one polled earlier */
     HWND w = GetForegroundWindow();
     RECT rc;
     if (!w || !GetClientRect(w, &rc) || rc.right <= 0 || rc.bottom <= 0) return;

@@ -69,7 +69,8 @@ log = OUT / "logs" / f"bench_{name}.log"
 with open(log, "wb") as f:
     p = subprocess.Popen([str(exe), "--real-start", "--max-dispatch", "0"], cwd=OUT, env=env,
                          stdout=f, stderr=subprocess.STDOUT,
-                         creationflags=0x4000 if low else 0)   # BELOW_NORMAL_PRIORITY_CLASS
+                         # BELOW_NORMAL_PRIORITY_CLASS; CREATE_NO_WINDOW: no console window to take the focus
+                         creationflags=(0x4000 if low else 0) | 0x08000000)
     if affinity and sys.platform == "win32":   # set at once: the game's threads start later and inherit it
         import ctypes
         ok = ctypes.windll.kernel32.SetProcessAffinityMask(ctypes.c_void_p(int(p._handle)), ctypes.c_size_t(affinity))
