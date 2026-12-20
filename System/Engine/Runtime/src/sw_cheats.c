@@ -41,6 +41,7 @@ u64 sw_camera_obj(void);
 int sw_net_mode(void);                    /* sw_net.c: online play */
 void sw_net_local(const float pos[4], const float rot[4]);
 int sw_net_warp_take(float pos[4], float rot[4], char *why, int n);
+int sw_net_partner_yaw(float *yaw);
 
 #define CC_SELF 0x20b1498ull      /* sol2 stack get of CharacterControllerComponent* (L, index, tracking *) */
 #define LUA_UPVAL 0x1511d0ull      /* index2addr-like: (L, idx) -> the value's pointer */
@@ -153,6 +154,138 @@ static void call_p(SwCpu *c, u64 obj, int off, const float a[4], const float b[4
     sw_call(c, fn);
 }
 
+/* ---- running Lua in the game (online play's partner) ----
+ * luaL_loadbufferx main 0x1555e0 and lua_pcallk 0x152e10 (1.0.0; found 2026-12-20 from the script functions load
+ * 0x1565e0 and pcall 0x1567e0, Lua 5.3).  The code runs on the main Lua thread (registry[1], from any lua_State the
+ * object getter saw) from the field camera update: the game's main thread, outside the scripts.  An error is logged
+ * and popped; the first result is returned (1 for true or a non-zero number, 0 otherwise, -1 for an error). */
+#define LUA_LOADBUFFER 0x1555e0ull
+#define LUA_PCALL 0x152e10ull
+static volatile u64 g_L;
+static u64 lua_main(void)
+{
+    u64 L = g_L;
+    if (!L) return 0;
+    u64 G = *(const u64 *)(uintptr_t)(L + 0x18), reg = *(const u64 *)(uintptr_t)(G + 0x40);
+    u64 arr = *(const u64 *)(uintptr_t)(reg + 0x10);
+    return (*(const int *)(uintptr_t)(arr + 8) & 0x3f) == 8 ? *(const u64 *)(uintptr_t)arr : 0;   /* LUA_TTHREAD */
+}
+static int lua_run(SwCpu *c, const char *code)
+{
+    u64 L = lua_main();
+    if (!L) return -1;
+    size_t len = strlen(code);
+    u64 sp0 = c->sp;
+    c->sp = (c->sp - (len + 32)) & ~15ull;                 /* the code and its name on the guest stack */
+    char *buf = (char *)(uintptr_t)c->sp;
+    memcpy(buf, "=lodestar", 10);
+    memcpy(buf + 16, code, len + 1);
+    c->x[0] = L; c->x[1] = c->sp + 16; c->x[2] = len; c->x[3] = c->sp; c->x[4] = 0;
+    sw_call(c, LUA_LOADBUFFER);
+    int st = (int)c->x[0], r = -1;
+    if (!st) {
+        c->x[0] = L; c->x[1] = 0; c->x[2] = 1; c->x[3] = 0; c->x[4] = 0; c->x[5] = 0;
+        sw_call(c, LUA_PCALL);
+        st = (int)c->x[0];
+    }
+    u64 *top = (u64 *)(uintptr_t)(L + 0x10);
+    u64 v = *(const u64 *)(uintptr_t)(*top - 16);
+    int tt = *(const int *)(uintptr_t)(*top - 8) & 0x3f;
+    if (st) {
+        static int logged;
+        if (logged++ < 20) {
+            char msg[200] = "?";
+            if ((tt & 0x0f) == 4 && v) {
+                size_t n = tt == 0x04 ? *(const u8 *)(uintptr_t)(v + 0xb) : (size_t)*(const u64 *)(uintptr_t)(v + 0x10);
+                n = n < sizeof msg - 1 ? n : sizeof msg - 1;
+                memcpy(msg, (const void *)(uintptr_t)(v + 0x18), n); msg[n] = 0;
+            }
+            fprintf(stderr, "[mp] lua error %d: %s\n", st, msg);
+        }
+    } else r = tt == 1 ? (int)(u32)v != 0 : tt == 0x13 ? v != 0 : tt == 3 ? *(const double *)(uintptr_t)(*top - 16) != 0 : 0;
+    *top -= 16;                                           /* the result or the message */
+    c->sp = sp0;
+    return r;
+}
+
+/* ---- online play: the partner as a character in the world ----
+ * Spawned the way the event scripts do (FieldObjectCommand.FObjCreateNPC / FObjSetTransform / FObjTerminateAll):
+ * CreateNpcObject(pos, rot, scale, FnvHash64(id), FnvHash64(character), id, empty, false), found again with
+ * FindCharactorComponent(FnvHash64(id)), left alone while its FieldObjectComponent IsLoading (touching it then made the
+ * game abort on its loader thread), then SethookPhysicsCaluculateFlag(false) once (as FObjCreateWait: without it the
+ * character cost about 60 ms a frame) and moved with its character controller's Warp; removed with TerminateObject(id).
+ * The character: "senpai", the Survey Corps senior (the player character you did not choose).
+ * shortcut: it is warped to the partner's place every frame (no walk / run animation yet). */
+#define MP_ID "lodestar_partner"
+static int g_av_on;                                       /* spawned (it may still be loading) */
+static ULONGLONG g_av_at, g_av_seen, g_av_want;           /* next spawn try; last found; last wanted */
+static void avatar_tick(SwCpu *c, ULONGLONG now)
+{
+    float p[3], yaw = 0;
+    int want = sw_net_partner(p, NULL, 0, NULL, 0, NULL) == 1 && sw_net_partner_yaw(&yaw);
+    static float dx = -1;                                 /* SW_MP_AVATAR_DX=<m>: test, the character that far aside */
+    if (dx < 0) { const char *e = getenv("SW_MP_AVATAR_DX"); dx = e ? (float)atof(e) : 0; }
+    p[0] += dx;
+    char code[640];
+    /* experimental, off unless SW_MP_AVATAR=on (or find): the game still aborts on a worker thread now and then soon
+     * after the spawn (trap at sdk 0x46fc550, 2 of 6 test games, 2026-12-20); the marker alone is the default */
+    static int off = -1;
+    if (off < 0) { const char *e = getenv("SW_MP_AVATAR"); off = !(e && (!strcmp(e, "on") || !strcmp(e, "find"))); }
+    if (off) return;
+    if (want) g_av_want = now;
+    if (!want) {
+        if (g_av_on && now - g_av_want > 3000) {          /* not for a moment (a warp, a short load): it stays */
+            lua_run(c, "Global.GetFieldObjectForHaxe():__haxe_export_TerminateObject('" MP_ID "') return true");
+            g_av_on = 0;
+            g_av_at = now + 3000;                         /* never create it again while the old one is torn down */
+            fprintf(stderr, "[mp] partner character removed\n");
+        }
+        return;
+    }
+    if (!g_av_on) {
+        if (now < g_av_at) return;                        /* after a failed try: again in 5 s */
+        snprintf(code, sizeof code,
+                 "local fo = Global.GetFieldObjectForHaxe() "
+                 "if fo:__haxe_export_FindCharactorComponent(FnvHash64.new('" MP_ID "')) then return true end "
+                 "local p = Vector3.new() p:Set(%.3f, %.3f, %.3f) "
+                 "local r = Vector3.Zero() r:SetY(%.4f) "
+                 "fo:__haxe_export_CreateNpcObject(p, r, Vector3.One(), FnvHash64.new('" MP_ID "'), FnvHash64.new('senpai'), "
+                 "'" MP_ID "', FnvHash64.GetEmptyString(), false) LODESTAR_MP_NEW = true return true",
+                 p[0], p[1], p[2], yaw);
+        int r = lua_run(c, code);
+        g_av_at = now + 5000;
+        if (r > 0) { g_av_on = 1; g_av_seen = now; fprintf(stderr, "[mp] partner character spawned at %.1f %.1f %.1f\n", p[0], p[1], p[2]); }
+        return;
+    }
+    snprintf(code, sizeof code,
+             "local fo = Global.GetFieldObjectForHaxe() local h = FnvHash64.new('" MP_ID "') "
+             "local k = fo:__haxe_export_FindCharactorComponent(h) if not k then return false end "
+             "local f = fo:__haxe_export_FindFieldObjectComponent(h) if not f or f:IsLoading() then return true end "   /* as FObjStreamLoadWait */
+             "if LODESTAR_MP_NEW then LODESTAR_MP_NEW = nil k:SethookPhysicsCaluculateFlag(false) end "
+             "k = k:__haxe_export_GetCharacterController() if not k then return true end "
+             "local p = Vector3.new() p:Set(%.3f, %.3f, %.3f) k:Warp(p, Quaternion.FromYawPitchRoll(%.4f, 0, 0)) return true",
+             p[0], p[1], p[2], yaw);
+    static int mode = -1;                                 /* SW_MP_AVATAR=find: research, only look it up (no warp) */
+    if (mode < 0) { const char *e = getenv("SW_MP_AVATAR"); mode = e && !strcmp(e, "find") ? 1 : 0; }
+    if (mode == 1) snprintf(code, sizeof code, "return Global.GetFieldObjectForHaxe():__haxe_export_FindCharactorComponent(FnvHash64.new('" MP_ID "')) ~= nil");
+    LARGE_INTEGER t0, t1;
+    QueryPerformanceCounter(&t0);
+    int ok = lua_run(c, code);
+    QueryPerformanceCounter(&t1);
+    {   /* research: how long the per-frame call takes */
+        static double sum, worst; static int n; static ULONGLONG next;
+        LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+        double ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart;
+        sum += ms; n++; worst = ms > worst ? ms : worst;
+        if (now >= next) { if (n) fprintf(stderr, "[mp] partner update: %d calls, avg %.3f ms, worst %.2f ms\n", n, sum / n, worst); sum = worst = 0; n = 0; next = now + 5000; }
+    }
+    if (ok > 0) g_av_seen = now;
+    else if (now - g_av_seen > 4000) {                    /* gone (an area change unloads it) or never loaded: again */
+        g_av_on = 0; g_av_at = now;
+        fprintf(stderr, "[mp] partner character lost: spawning it again\n");
+    }
+}
+
 /* ---- the object getter: every controller the scripts use, and the method table ---- */
 static void self_wrap(SwCpu *c)
 {
@@ -170,6 +303,7 @@ static void self_wrap(SwCpu *c)
                     (unsigned long long)fn);
         }
     }
+    if (!g_L) g_L = c->x[0];                              /* a lua_State: the way to the main one (lua_run) */
     g_self_orig(c);
     u64 obj = c->x[0];
     if (!obj) return;
@@ -418,6 +552,7 @@ void sw_cheats_tick(SwCpu *c)
         int w = sw_net_warp_take(wp, wr, why, sizeof why);
         if (w > 0) { warp_to(c, pl, wp, wr); memcpy(pos, wp, sizeof pos); g_safe_until = now + 6000; g_safe_n = 0; }
         if (w) { sw_menu_toast(why); fprintf(stderr, "[mp] %s\n", why); }
+        avatar_tick(c, now);
     }
     if (mp_probe) {                                        /* SW_MP_PROBE=1: camera numbers next to the player's place */
         static ULONGLONG next;

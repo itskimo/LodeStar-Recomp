@@ -284,6 +284,17 @@ int sw_net_partner(float pos[3], char *name, int nn, char *area, int na, int *sa
     return ok;
 }
 const char *sw_net_area(void) { return (const char *)g_area; }
+/* the partner's heading (radians about the up axis) from their rotation quaternion (x, y, z, w) */
+int sw_net_partner_yaw(float *yaw)
+{
+    if (!g_inited) return 0;
+    lock();
+    const float *q = g_rem.rot;
+    int ok = g_rem.ok && g_rem.infield;
+    if (ok) *yaw = atan2f(2.0f * (q[3] * q[1] + q[0] * q[2]), 1.0f - 2.0f * (q[0] * q[0] + q[1] * q[1]));
+    unlock();
+    return ok;
+}
 
 void sw_net_warp_request(void) { InterlockedExchange(&g_warp_req, 1); }
 /* the game thread: a pending "go to partner" -> where (a metre beside them); 0 nothing, -1 refused (message in why) */
