@@ -37,6 +37,10 @@
 int sw_hooks_install(u64 addr, void (*wrapper)(SwCpu *), void (**orig)(SwCpu *));   /* sw_hooks.c */
 int sw_hooks_game_build(void);
 int sw_camera_pos(float out[3]);
+u64 sw_camera_obj(void);
+int sw_net_mode(void);                    /* sw_net.c: online play */
+void sw_net_local(const float pos[4], const float rot[4]);
+int sw_net_warp_take(float pos[4], float rot[4], char *why, int n);
 
 #define CC_SELF 0x20b1498ull      /* sol2 stack get of CharacterControllerComponent* (L, index, tracking *) */
 #define LUA_UPVAL 0x1511d0ull      /* index2addr-like: (L, idx) -> the value's pointer */
@@ -380,10 +384,12 @@ void sw_cheats_tick(SwCpu *c)
         if (act >= 0) InterlockedExchange(&g_act, act);
     }
     int busy = fly || moon || amp || grav || (en && g_nofall) || g_was_free || g_was_amp || g_was_grav ||
-               now < g_safe_until || en || act >= 0;
+               now < g_safe_until || en || act >= 0 || sw_net_mode();
     static ULONGLONG next_find, next_probe;
     int probe_now = g_probe && now >= next_probe;
     if (!busy && !probe_now) { g_player = 0; return; }
+    static int mp_probe = -1;
+    if (mp_probe < 0) mp_probe = getenv("SW_MP_PROBE") != NULL;
     Saved s;
     save(c, &s);
     if (now >= next_find || !g_player || probe_now) {
@@ -393,7 +399,7 @@ void sw_cheats_tick(SwCpu *c)
         g_player = sw_camera_pos(cam) ? find_player(c, cam) : 0;
     }
     u64 pl = g_player;
-    if (!pl || !seen_recently(pl)) { restore(c, &s); return; }   /* loading, a cut scene: the player is not in use */
+    if (!pl || !seen_recently(pl)) { sw_net_local(NULL, NULL); restore(c, &s); return; }   /* loading, a cut scene: the player is not in use */
 
     u64 btn = (u64)g_btn;
     float lx = g_lx / 32767.0f, ly = g_ly / 32767.0f;
@@ -404,6 +410,26 @@ void sw_cheats_tick(SwCpu *c)
     float speed = g_speed / 10.0f;
     float pos[4], rot[4];
     call_vec(c, pl, M_POS, pos);
+    if (sw_net_mode()) {                                   /* online play: our place for the partner; "go to partner" */
+        float r[4], wp[4], wr[4];
+        char why[96];
+        call_vec(c, pl, 0x650, r);
+        sw_net_local(pos, r);
+        int w = sw_net_warp_take(wp, wr, why, sizeof why);
+        if (w > 0) { warp_to(c, pl, wp, wr); memcpy(pos, wp, sizeof pos); g_safe_until = now + 6000; g_safe_n = 0; }
+        if (w) { sw_menu_toast(why); fprintf(stderr, "[mp] %s\n", why); }
+    }
+    if (mp_probe) {                                        /* SW_MP_PROBE=1: camera numbers next to the player's place */
+        static ULONGLONG next;
+        u64 cam = sw_camera_obj();
+        if (cam && now >= next) {
+            next = now + 2000;
+            const float *f = (const float *)(uintptr_t)cam;
+            fprintf(stderr, "[mp-probe] player %.2f %.2f %.2f cam", pos[0], pos[1], pos[2]);
+            for (int i = 4; i < 64; i++) fprintf(stderr, "%s%g", i % 4 ? " " : " | ", (double)f[i]);
+            fprintf(stderr, "\n");
+        }
+    }
 
     if (act >= 0 && InterlockedCompareExchange(&g_act, -1, act) == act) {   /* a one-off cheat from the menu */
         int a = act / 4, slot = act & 3;

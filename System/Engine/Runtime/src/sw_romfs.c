@@ -697,6 +697,7 @@ static u64 romfs_read_locked(u64 off, void *buf, u64 size)
         if (t <= s) continue;
         static int log_reads = -1;
         if (log_reads < 0) log_reads = getenv("SW_ROMFS_LOG") != NULL;
+        { extern void sw_net_file_read(const char *); sw_net_file_read(e->path); }   /* sw_net.c: which area */
         if (log_reads) sw_report("[romfs] read %s +0x%llx (0x%llx bytes)\n", e->path,
                                  (unsigned long long)(s - e->data_off), (unsigned long long)(t - s));
         {   /* SW_NEWFN=1: files read for the first time after F8 (sw_runtime.c first-call trace) */

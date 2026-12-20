@@ -544,6 +544,28 @@ def audio_env(enabled, volume) -> dict:
     return {"SW_AUDIO_VOLUME": str(max(0, min(100, v)))}
 
 
+MP_MODES = ("Off", "Host", "Join")
+MP_PORT = 27630
+
+
+def mp_env(mode, address, port, name) -> dict:
+    """Online play (sw_net.c): SW_MP=host[:port] or join:<address>[:port], SW_MP_NAME. Off, a Join without an
+    address or a port out of range: nothing (the in-game Online tab can still host)."""
+    try:
+        p = int(str(port).strip())
+    except ValueError:
+        p = MP_PORT
+    if not 0 < p < 65536:
+        p = MP_PORT
+    addr = str(address or "").strip()
+    env = {"SW_MP_NAME": name.strip()[:19]} if str(name or "").strip() else {}
+    if mode == "Host":
+        env["SW_MP"] = f"host:{p}"
+    elif mode == "Join" and addr and not any(ch.isspace() for ch in addr):
+        env["SW_MP"] = f"join:{addr}:{p}"
+    return env if "SW_MP" in env else {}
+
+
 # main module build ids (first 4 bytes of the NSO module id at 0x40) of the game versions; the runtime's fps /
 # camera / water hooks are per build (src/sw_hooks.c)
 GAME_BUILDS = {"7fcad279": "1.0.0", "aee8f150": "1.1.1"}
@@ -593,6 +615,8 @@ def _load_settings() -> dict:
                 "npc_distance": NPC_DISTANCE_CHOICES[0], "frame_gen": FRAMEGEN_CHOICES[0],
                 # sound
                 "audio_on": True, "audio_volume": 100,
+                # online play
+                "mp_mode": "Off", "mp_address": "", "mp_port": str(MP_PORT), "mp_name": "",
                 # look
                 "theme": THEMES[0], "color_theme": COLOR_THEMES[0], "ui_theme": UI_THEMES[0],
                 # extra diagnostics
@@ -2127,6 +2151,10 @@ class LauncherApp:
             "watch": tk.StringVar(value=st.get("watch", "")),
             "audio_on": tk.BooleanVar(value=bool(st.get("audio_on", True))),
             "audio_volume": tk.IntVar(value=int(float(st.get("audio_volume", 100) or 0))),
+            "mp_mode": tk.StringVar(value=str(st.get("mp_mode", "Off"))),
+            "mp_address": tk.StringVar(value=str(st.get("mp_address", ""))),
+            "mp_port": tk.StringVar(value=str(st.get("mp_port", MP_PORT))),
+            "mp_name": tk.StringVar(value=str(st.get("mp_name", ""))),
             "theme": tk.StringVar(value=str(st.get("theme", THEMES[0]))),
             "color_theme": tk.StringVar(value=str(st.get("color_theme", COLOR_THEMES[0]))),
             "ui_theme": tk.StringVar(value=str(st.get("ui_theme", UI_THEMES[0]))),
@@ -2372,6 +2400,24 @@ class LauncherApp:
         ttk.Label(a, text="Music and voices decoder (libopus-0.dll): " + ("found" if opus else
                   "missing - a build copies it next to the game"), style="Muted.TLabel").pack(anchor="w",
                                                                                          pady=(12, 0))
+
+        # --- Online -----------------------------------------------------------
+        o = tab("Online")
+        ttk.Label(o, text="Play with a friend: one of you hosts, the other joins with the host's address. You see "
+                  "each other as a marker with name and distance, and can warp to each other in the same area "
+                  "(in-game menu > Online). Both need the same LodeStar version and game version 1.0.0.",
+                  style="Muted.TLabel", wraplength=420, justify="left").pack(anchor="w")
+        row(o, "Mode:", lambda p: ttk.Combobox(p, textvariable=local["mp_mode"], values=MP_MODES, width=8,
+                                               state="readonly"),
+            "Host: your game waits for a friend. Join: connect to a friend who hosts. Off: play alone.")
+        row(o, "Your name:", lambda p: ttk.Entry(p, textvariable=local["mp_name"], width=20),
+            "What your friend sees above you (up to 19 letters).")
+        row(o, "Host address:", lambda p: ttk.Entry(p, textvariable=local["mp_address"], width=28),
+            "Join only: the host's IP address (same network: their local address, e.g. 192.168.1.20; over the "
+            "internet: their public address, or a VPN such as Tailscale / ZeroTier / Radmin).")
+        row(o, "Port:", lambda p: ttk.Entry(p, textvariable=local["mp_port"], width=8),
+            f"UDP, default {MP_PORT}. Over the internet the host forwards this UDP port in their router "
+            "(not needed on the same network or with a VPN).")
 
         # --- Debugging --------------------------------------------------------
         d = tab("Debugging")
@@ -3688,6 +3734,8 @@ class LauncherApp:
         env.update(framegen_env(st.get("frame_gen", FRAMEGEN_CHOICES[0])))
         env.update(cpu_env(str(st.get("cpu_mode", "multi")), str(st.get("cpu_cores", "auto")), os.cpu_count()))
         env.update(audio_env(st.get("audio_on", True), st.get("audio_volume", 100)))
+        env.update(mp_env(st.get("mp_mode", "Off"), st.get("mp_address", ""), st.get("mp_port", MP_PORT),
+                          st.get("mp_name", "")))
         try:
             env.update(controls_ui.game_env(self.root_dir / "Settings", self.out_dir))
         except OSError:

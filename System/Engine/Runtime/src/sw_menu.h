@@ -134,6 +134,17 @@ enum { SW_CHEAT_SAVE_SPOT, SW_CHEAT_GO_SPOT, SW_CHEAT_UNSTUCK };
 void sw_cheat_do(int act, int slot);
 int  sw_cheat_spot_saved(int slot);
 
+/* online play (src/sw_net.c): mode 0 off, 1 host, 2 join.  sw_net_partner: 0 nobody, 1 in the field in our area (pos
+ * valid), 2 connected but elsewhere.  The warp is done at the next game frame (sw_cheats.c; a message says how). */
+int  sw_net_mode(void);
+int  sw_net_host(int port);
+void sw_net_stop(void);
+void sw_net_status(char *out, int n);
+int  sw_net_partner(float pos[3], char *name, int nn, char *area, int na, int *same_area);
+const char *sw_net_area(void);
+void sw_net_warp_request(void);
+unsigned long long sw_camera_obj(void);   /* src/sw_hooks.c: the field camera (position +0x40), 0 before the field */
+
 /* live sound volume (src/sw_ipc.c, waveOut): 0..100 */
 int  sw_audio_volume(void);
 void sw_audio_set_volume(int percent);

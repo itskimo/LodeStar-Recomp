@@ -27,6 +27,7 @@ static int g_fail, g_pass;
 /* ---------------- stubs for the runtime ---------------- */
 int sw_newfn_mode;
 double sw_newfn_time(void) { return 0; }
+void sw_net_file_read(const char *path) { (void)path; }   /* sw_net.c: online play's area */
 volatile uint64_t sw_hid_buttons_held;
 static char g_tmp[1024];
 

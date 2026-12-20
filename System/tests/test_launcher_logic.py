@@ -268,6 +268,16 @@ class BootTrackerTests(unittest.TestCase):
         self.assertEqual(cpu_env("multi", "6", 16)["SW_CORES"], "6")
         self.assertEqual(cpu_env("multi", "99", 16)["SW_CORES"], "16")
 
+    def test_mp_env(self):
+        from launcher.launcher import mp_env
+        self.assertEqual(mp_env("Off", "1.2.3.4", "27630", "Ash"), {})
+        self.assertEqual(mp_env("Host", "", "27630", ""), {"SW_MP": "host:27630"})
+        self.assertEqual(mp_env("Host", "", "99999", "Ash"), {"SW_MP": "host:27630", "SW_MP_NAME": "Ash"})
+        self.assertEqual(mp_env("Join", " 10.0.0.5 ", 4000, ""), {"SW_MP": "join:10.0.0.5:4000"})
+        self.assertEqual(mp_env("Join", "", "27630", "Ash"), {})             # no address: nothing to join
+        self.assertEqual(mp_env("Join", "a b", "27630", ""), {})
+        self.assertEqual(mp_env("Host", "", "x", "N" * 30)["SW_MP_NAME"], "N" * 19)
+
     def test_fps_env(self):
         from launcher.launcher import fps_env, FPS_CHOICES
         self.assertEqual(FPS_CHOICES, ("30", "60", "90", "120", "240"))

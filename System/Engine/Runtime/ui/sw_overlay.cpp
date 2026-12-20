@@ -511,9 +511,9 @@ extern "C" void sw_fg_set(int n);
 extern "C" int sw_fg_effective(void);        // the multiplier in use (limited by the monitor)
 
 namespace gm {
-enum { T_GRAPHICS, T_WORLD, T_SOUND, T_CONTROLS, T_GAME, T_CHEATS, T_DEBUG, T_COUNT,
+enum { T_GRAPHICS, T_WORLD, T_SOUND, T_CONTROLS, T_GAME, T_CHEATS, T_ONLINE, T_DEBUG, T_COUNT,
        T_KEYS = T_COUNT, T_PADS, T_ALL };              // T_KEYS / T_PADS: the Controls tab's pages (no tab of their own)
-static const char *kTabs[T_COUNT] = {"Display", "World", "Sound", "Controls", "Game", "Cheats", "Debug"};
+static const char *kTabs[T_COUNT] = {"Display", "World", "Sound", "Controls", "Game", "Cheats", "Online", "Debug"};
 enum Kind { K_CHOICE, K_TOGGLE, K_SLIDER, K_ACTION, K_INFO, K_BIND };
 struct Row { Kind kind; const char *label, *help; int id; };
 enum {
@@ -524,6 +524,7 @@ enum {
     R_PROF, R_PROF_SAVE, R_PROF_NEW, R_PROF_DEL,
     R_CH_ON, R_CH_FLY, R_CH_NOCLIP, R_CH_MOON, R_CH_SPEED, R_CH_GRAV, R_CH_NOFALL, R_CH_GOD, R_CH_SPOT,
     R_CH_SPOT_SAVE, R_CH_SPOT_GO, R_CH_UNSTUCK, R_CH_OFF,
+    R_MP_STATUS, R_MP_PARTNER, R_MP_MARKER, R_MP_GO, R_MP_HOST,
     R_KB0 = 1000, R_PB0 = 2000                            // + the action / Switch button
 };
 static const Row kGraphics[] = {
@@ -581,6 +582,21 @@ static const Row kCheats[] = {
     {K_ACTION, "Get unstuck", "Stuck in a wall, a rock or the sky? Back to where you last stood on solid ground, a few seconds ago.", R_CH_UNSTUCK},
     {K_ACTION, "Turn all cheats off", "Everything back to normal (speed 1x, gravity 100%).", R_CH_OFF},
 };
+static const Row kOnline[] = {
+    {K_INFO, "Status", "Join a friend, or host with a name and port of your choice: launcher > Options > Online. Hosting here uses UDP port 27630.", R_MP_STATUS},
+    {K_INFO, "Partner", "Your friend's name, area and how far away they are.", R_MP_PARTNER},
+    {K_TOGGLE, "Show partner marker", "A marker with your friend's name and distance where they stand, when you are in the same area.", R_MP_MARKER},
+    {K_ACTION, "Go to partner", "Warp next to your friend (same area, both out in the world; game 1.0.0).", R_MP_GO},
+    {K_ACTION, "Host / disconnect", "Start hosting on UDP port 27630, or end the session.", R_MP_HOST},
+};
+static int g_mp_marker = 1;                                // the Online tab: draw the partner's marker
+static const char *area_name(const char *a)               // sw_net.c: ha_areaNN from the files the game streams
+{
+    static const char *k[6] = {"Jubilife Village", "Obsidian Fieldlands", "Crimson Mirelands", "Cobalt Coastlands",
+                               "Coronet Highlands", "Alabaster Icelands"};
+    int n = a && !strncmp(a, "ha_area", 7) ? atoi(a + 7) : -1;
+    return n >= 0 && n < 6 ? k[n] : a && *a ? a : "somewhere";
+}
 static const int kChSpeed[] = {5, 10, 15, 20, 30, 50, 100}, kChGrav[] = {0, 3, 5, 10, 15, 20};
 static const Row kDebug[] = {
     {K_CHOICE, "Game speed", "Slow motion or fast forward for the world (photos, testing). Effects and some animations keep their own pace. Back to 1x for normal play.", R_SPEED},
@@ -628,6 +644,7 @@ static const Row *rows_of(int t, int *n)
     case T_PADS: control_rows(); *n = g_pad_n; return g_pad_rows;
     case T_DEBUG: *n = (int)(sizeof kDebug / sizeof *kDebug); return kDebug;
     case T_CHEATS: *n = (int)(sizeof kCheats / sizeof *kCheats); return kCheats;
+    case T_ONLINE: *n = (int)(sizeof kOnline / sizeof *kOnline); return kOnline;
     case T_GRAPHICS: *n = (int)(sizeof kGraphics / sizeof *kGraphics); return kGraphics;
     case T_WORLD: *n = (int)(sizeof kWorld / sizeof *kWorld); return kWorld;
     case T_SOUND: *n = (int)(sizeof kSound / sizeof *kSound); return kSound;
@@ -681,6 +698,18 @@ static const char *info_value(int id)
     case R_I_CPU: {
         const char *c = getenv("SW_CORES");
         snprintf(b, sizeof b, "%s, %s cores", sw_multicore() ? "multi-core" : "single core", c && *c ? c : "auto");
+        return b;
+    }
+    case R_MP_STATUS: sw_net_status(b, sizeof b); return b;
+    case R_MP_PARTNER: {
+        float p[3], c[3];
+        char name[24], area[16];
+        int same, st = sw_net_partner(p, name, sizeof name, area, sizeof area, &same);
+        if (!st) return "--";
+        if (st == 1 && sw_camera_pos(c)) {
+            float dx = p[0] - c[0], dy = p[1] - c[1], dz = p[2] - c[2];
+            snprintf(b, sizeof b, "%s  -  %s  -  %.0f m", name, area_name(area), sqrtf(dx * dx + dy * dy + dz * dz));
+        } else snprintf(b, sizeof b, "%s  -  %s%s", name, area_name(area), same ? " (not out in the world)" : "");
         return b;
     }
     case R_I_GPU: return "F10";
@@ -754,6 +783,8 @@ static void value_text(const Row &r, char *buf, size_t n)
     case R_VOLUME: snprintf(buf, n, "%d%%", sw_audio_volume()); break;
     case R_SOUND: snprintf(buf, n, "%s", sw_audio_volume() > 0 ? "On" : "Off"); break;
     case R_QUIT: snprintf(buf, n, "%s", g_quit_armed ? "Press again to quit" : ""); break;
+    case R_MP_MARKER: snprintf(buf, n, "%s", g_mp_marker ? "On" : "Off"); break;
+    case R_MP_HOST: snprintf(buf, n, "%s", sw_net_mode() ? "Disconnect" : "Start hosting"); break;
     case R_KB_RESET: case R_PAD_RESET: snprintf(buf, n, "%s", g_reset_armed == r.id ? "Press again to reset" : ""); break;
     case R_PROF: case R_PROF_SAVE: case R_PROF_NEW: case R_PROF_DEL:
         prof_refresh(false);
@@ -808,6 +839,7 @@ static bool toggled_on(int id)
     case R_CH_NOFALL: return sw_cheat_get(SW_CHEAT_ENABLED) && sw_cheat_get(SW_CHEAT_NOFALL);
     case R_CH_GOD: return sw_cheat_get(SW_CHEAT_ENABLED) && sw_cheat_get(SW_CHEAT_GOD);
     case R_PAD_MOTION: return sw_motion_enabled() != 0;
+    case R_MP_MARKER: return g_mp_marker != 0;
     case R_FULLSCREEN: return sw_menu_fullscreen_state() != 0;
     case R_SOUND: return sw_audio_volume() > 0;
     default: return false;
@@ -887,6 +919,7 @@ static void change(const Row &r, int dir)       // left / right
         sw_menu_set_fps_counter((sw_menu_fps_counter() + (dir < 0 ? 3 : 1)) % 4);
         break;
     case R_FULLSCREEN: case R_SOUND: break;   // toggles: A or click (left / right too)
+    case R_MP_MARKER: g_mp_marker = !g_mp_marker; break;
     case R_M_SENS: case R_M_CAM: case R_M_INV: {
         int cam, inv; double sens;
         sw_mouse_get(&cam, &sens, &inv);
@@ -1061,6 +1094,8 @@ static void activate(const Row &r)
         sw_cheat_do(r.id == R_CH_SPOT_SAVE ? SW_CHEAT_SAVE_SPOT : r.id == R_CH_SPOT_GO ? SW_CHEAT_GO_SPOT : SW_CHEAT_UNSTUCK, g_ch_spot);
         sw_menu_overlay_set(0);
         break;
+    case R_MP_GO: sw_net_warp_request(); sw_menu_overlay_set(0); break;   // done in the game's next frame
+    case R_MP_HOST: if (sw_net_mode()) sw_net_stop(); else sw_net_host(27630); break;
     case R_CH_OFF:
         sw_cheat_set(SW_CHEAT_FLY, 0); sw_cheat_set(SW_CHEAT_NOCLIP, 0); sw_cheat_set(SW_CHEAT_MOONJUMP, 0);
         sw_cheat_set(SW_CHEAT_GOD, 0);
@@ -1988,6 +2023,49 @@ static void layout_kbd(float W, float H, float s)
     ImGui::End();
 }
 
+// ---- online play: the partner's marker where they stand (sw_net.c).  The field camera keeps its view matrix at
+// +0x50 and its projection at +0x90 (4x4, column-major; found 2026-12-20 with SW_MP_PROBE).
+// shortcut: the picture is taken as filling the window (no letterbox); off-screen partners show at the edge.
+static void mp_marker(float W, float H, float s)
+{
+    float p[3];
+    char name[24];
+    if (!gm::g_mp_marker || sw_net_partner(p, name, sizeof name, NULL, 0, NULL) != 1) return;
+    unsigned long long cam = sw_camera_obj();
+    if (!cam) return;
+    const float *v = (const float *)(uintptr_t)(cam + 0x50), *pr = (const float *)(uintptr_t)(cam + 0x90);
+    const float *cp = (const float *)(uintptr_t)(cam + 0x40);
+    float w[4] = {p[0], p[1] + 2.1f, p[2], 1}, e[4], c[4];  // above the head
+    for (int i = 0; i < 4; i++) e[i] = v[i] * w[0] + v[4 + i] * w[1] + v[8 + i] * w[2] + v[12 + i] * w[3];
+    for (int i = 0; i < 4; i++) c[i] = pr[i] * e[0] + pr[4 + i] * e[1] + pr[8 + i] * e[2] + pr[12 + i] * e[3];
+    float dx = p[0] - cp[0], dy = p[1] - cp[1], dz = p[2] - cp[2], dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (!isfinite(c[0] + c[1] + c[3])) return;
+    float m = 40 * s, x, y;
+    bool edge = c[3] <= 0.01f;
+    if (!edge) { x = (c[0] / c[3] * 0.5f + 0.5f) * W; y = (0.5f - c[1] / c[3] * 0.5f) * H; edge = x < m || x > W - m || y < m || y > H - m; }
+    if (edge) {                                         // behind or off-screen: at the edge, the way to turn
+        float ax = e[0], ay = -e[1];
+        if (c[3] <= 0.01f && fabsf(ax) < 1e-3f) ax = 1;
+        float k = fmaxf(fabsf(ax) / (W * 0.5f - m), fabsf(ay) / (H * 0.5f - m));
+        if (c[3] <= 0.01f) k = fabsf(ax) / (W * 0.5f - m), ay = 0;   // behind: left or right edge, middle height
+        if (!(k > 0)) return;
+        x = W * 0.5f + ax / k; y = H * 0.5f + ay / k;
+    }
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ImFont *f = ImGui::GetFont();
+    float fs = ImGui::GetFontSize(), r = 9 * s;
+    ImU32 col = IM_COL32(255, 200, 70, 235), ink = IM_COL32(20, 22, 30, 220);
+    dl->AddQuadFilled(ImVec2(x, y - r * 1.4f), ImVec2(x + r, y), ImVec2(x, y + r * 1.4f), ImVec2(x - r, y), col);
+    dl->AddQuad(ImVec2(x, y - r * 1.4f), ImVec2(x + r, y), ImVec2(x, y + r * 1.4f), ImVec2(x - r, y), ink, 1.5f * s);
+    char label[48];
+    snprintf(label, sizeof label, "%s  %.0f m", name, dist);
+    ImVec2 ts = f->CalcTextSizeA(fs, 1e9f, 0, label);
+    float tx = fminf(fmaxf(x - ts.x * 0.5f, 6 * s), W - ts.x - 6 * s), ty = y - r * 1.4f - ts.y - 8 * s;
+    if (ty < 4 * s) ty = y + r * 1.4f + 6 * s;
+    dl->AddRectFilled(ImVec2(tx - 6 * s, ty - 2 * s), ImVec2(tx + ts.x + 6 * s, ty + ts.y + 2 * s), ink, 6 * s);
+    dl->AddText(f, fs, ImVec2(tx, ty), IM_COL32(255, 236, 190, 255), label);
+}
+
 // ---- present-path hooks
 extern "C" int ovl_frame(const MenuTarget *t)
 {
@@ -2008,7 +2086,9 @@ extern "C" int ovl_frame(const MenuTarget *t)
     int toast_ms = 0, toast_on = sw_menu_toast_get(toast, sizeof toast, &toast_ms);
     g_have = 0;
     if (!open) g_was_open = 0;
-    if (!open && !hud && !toast_on) return 0;                        // closed: nothing to lay out or draw
+    float mp_p[3];
+    int mp = gm::g_mp_marker && sw_net_partner(mp_p, NULL, 0, NULL, 0, NULL) == 1;   // online play: the partner's marker
+    if (!open && !hud && !toast_on && !mp) return 0;                 // closed: nothing to lay out or draw
     if (g_failed || !t || !t->width || !t->height) { if (open) sw_menu_overlay_set(0); return 0; }
     if (!g_ctx) {
         ImGui::CreateContext();
@@ -2082,6 +2162,7 @@ extern "C" int ovl_frame(const MenuTarget *t)
         perfhud_layout((float)t->width, (float)t->height, scale, body, g_font_small ? g_font_small : body,
                        g_font_hud_big ? g_font_hud_big : body, g_font_hud ? g_font_hud : body);
     }
+    if (mp && !open) mp_marker((float)t->width, (float)t->height, scale);
     if (toast_on) {                                     // the controller in use changed (sw_input.c)
         float a = toast_ms < 200 ? toast_ms / 200.0f : toast_ms > 2600 ? (3000 - toast_ms) / 400.0f : 1.0f;
         ImDrawList *dl = ImGui::GetForegroundDrawList();

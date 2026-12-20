@@ -211,6 +211,7 @@ void sw_hooks_init(void)
     fps_hooks_init();
     lua_probe_init();
     { void sw_cheats_init(void); sw_cheats_init(); }
+    { void sw_net_init(void); sw_net_init(); }   /* sw_net.c: online play (SW_MP) */
     { const char *p = getenv("SW_DT_PROBE"); if (p && *p == '1' && install(M(0x2868434ull), dtp_wrap, &g_dtp_orig)) fprintf(stderr, "[dtp] probing\n"); }
     { const char *p = getenv("SW_DT_PROBE"); if (p && *p == '1' && install(M(0x283f0e4ull), dts_wrap, &g_dts_orig)) fprintf(stderr, "[dtp] probing setter\n"); }
     const char *e = getenv("SW_HOOK_LOG");
@@ -1064,6 +1065,7 @@ static volatile u64 g_last_cam;            /* the last camera any pick used (Deb
 static volatile float g_fov_scale = 1.0f, g_fov_mine = -1.0f;   /* field of view factor; the angle last written */
 void sw_fov_scale_set(float s) { g_fov_scale = s < 0.6f ? 0.6f : s > 1.6f ? 1.6f : s; g_fov_mine = -1.0f; }
 float sw_fov_scale_get(void) { return g_fov_scale; }
+u64 sw_camera_obj(void) { return g_last_cam; }
 int sw_camera_pos(float out[3])
 {
     u64 cam = g_last_cam;
